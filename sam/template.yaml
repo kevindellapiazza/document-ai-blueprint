@@ -140,7 +140,7 @@ Resources:
       FunctionName: vcm-textract-lambda-iac
       CodeUri: ../src/vcm-textract-lambda/
       Handler: app.lambda_handler
-      Runtime: python3.11 # Aligned with local build environment
+      Runtime: python3.12
       MemorySize: 512
       Timeout: 60
       Environment:
@@ -206,7 +206,7 @@ Resources:
       FunctionName: vcm-alert-lambda-iac
       CodeUri: ../src/vcm-alert-lambda/
       Handler: lambda_function.lambda_handler
-      Runtime: python3.11
+      Runtime: python3.12
       MemorySize: 128
       Timeout: 30
       Environment:

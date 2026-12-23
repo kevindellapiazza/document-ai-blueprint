@@ -1,10 +1,18 @@
+[dependency-groups]
+# Local and CI tooling. Lambda dependencies live in each function's requirements.txt.
+# Install with: pip install --group dev
+dev = [
+    "pytest==9.2.0",
+    "ruff==0.17.8",
+]
+
 [tool.ruff]
 line-length = 100
 target-version = "py312"
 
 [tool.ruff.lint]
 select = ["E", "F", "W"]
-exclude = ["build", ".venv"]
+exclude = ["build", ".venv", "env"]
 
 [tool.pytest.ini_options]
 addopts = "-ra -q"

@@ -15,7 +15,6 @@ import json
 import datetime
 import os
 import urllib3
-import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 import logging
@@ -136,8 +135,7 @@ def save_parquet_to_s3(data: dict, key: str):
     Enables high-performance analytics via Amazon Athena.
     """
     try:
-        df = pd.DataFrame([data])
-        tbl = pa.Table.from_pandas(df)
+        tbl = pa.Table.from_pylist([data])
         tmp_path = f"/tmp/{key}.parquet"
         pq.write_table(tbl, tmp_path)
 
