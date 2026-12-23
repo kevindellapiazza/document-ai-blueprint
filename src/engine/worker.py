@@ -1,9 +1,10 @@
 """
 Document AI Blueprint - extraction worker (Lambda entry point).
 
-Orchestrates a hybrid extraction-validation pipeline for one uploaded document:
-1. Vision Layer: Amazon Textract for raw OCR.
-2. Reasoning Layer: Claude Haiku 4.5 on Amazon Bedrock (few-shot) for field extraction.
+Runs the pipeline for one uploaded document:
+1. Input checks: size limit and PDF signature.
+2. Extraction: the configured extractor ("claude_pdf" by default, or
+   "textract_claude") returns the invoice fields through the LLM gateway.
 3. Guardrail Layer: Deterministic math & regex validation.
 4. Storage: DynamoDB, Parquet on S3, optional Slack message.
 """
@@ -12,11 +13,15 @@ import datetime
 import json
 import logging
 import os
+from functools import cache
 
 from engine import notify, store
-from engine.config import get_settings
-from engine.extract import textract_claude
+from engine.config import config_dir, get_settings
+from engine.extract.base import ExtractionError, SourceDocument, preprocess
+from engine.extract.invoice_task import INVOICE_TASK
+from engine.extract.registry import get_extractor
 from engine.ingestion import MAX_FILE_SIZE_BYTES, is_valid_pdf
+from engine.llm_gateway import LlmGateway
 from engine.validate.reference import load_allowed_rates
 from engine.validate.rules import check_invoice
 
@@ -24,10 +29,22 @@ from engine.validate.rules import check_invoice
 logger = logging.getLogger()
 logger.setLevel(logging.INFO)
 
+# Optional preprocessing steps for this use case. None today.
+PREPROCESSING_STEPS = ()
+
+
+@cache
+def _extractor():
+    """The configured extractor, built once per Lambda container."""
+    gateway = LlmGateway.from_config(config_dir())
+    gateway.model(INVOICE_TASK.model_alias)  # unknown alias: fail now, not on every invoice
+    return get_extractor(get_settings().extractor, gateway)
+
 
 def lambda_handler(event, context):
-    # Fail fast on a missing setting, before any AWS call or write.
+    # Fail fast on a missing setting or a bad model config, before any AWS call or write.
     get_settings()
+    extractor = _extractor()
 
     bucket = event['Records'][0]['s3']['bucket']['name']
     key = event['Records'][0]['s3']['object']['key']
@@ -46,17 +63,17 @@ def lambda_handler(event, context):
 
     logger.info(f"Processing {invoice_id} from s3://{bucket}/{key}")
 
-    # 1. Textract (OCR Only)
+    # 1-2. Extraction. Errors while reading the document (S3, OCR) are raised;
+    # a failed model step is recorded as "AI Extraction Failed".
+    doc = preprocess(SourceDocument(bucket=bucket, key=key), PREPROCESSING_STEPS)
     try:
-        full_text = textract_claude.ocr_text(bucket, key)
-        logger.info("Text extraction complete.")
-    except Exception as e:
-        logger.error(f"Textract failed: {e}")
-        raise e
-
-    # 2. AI Extraction (Bedrock)
-    logger.info("🤖 Invoking Bedrock AI...")
-    extracted = textract_claude.extract_fields(full_text)
+        result = extractor.extract(doc, INVOICE_TASK)
+        extracted = result.fields
+        full_text = result.text or ""
+    except ExtractionError as e:
+        logger.error(f"AI Extraction Failed: {e}")
+        extracted = None
+        full_text = e.text or ""
 
     # Variables initialization
     country = None

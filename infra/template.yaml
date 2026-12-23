@@ -2,7 +2,7 @@ AWSTemplateFormatVersion: '2010-09-09'
 Transform: AWS::Serverless-2016-10-31
 Description: >
   VAT Compliance Monitor - serverless invoice checks on AWS.
-  S3 upload -> Textract + Claude on Bedrock -> deterministic checks ->
+  S3 upload -> Claude on Bedrock (PDF or Textract text) -> deterministic checks ->
   DynamoDB and Parquet; optional Slack and email alerts. Pay-per-use only.
 
 Parameters:
@@ -59,8 +59,18 @@ Parameters:
 
   BedrockModelId:
     Type: String
-    Description: Bedrock foundation model ID used for extraction.
-    Default: anthropic.claude-haiku-4-5-20251001-v1:0
+    Description: >
+      Bedrock foundation model ID the extraction Lambda may invoke (IAM only). Must match
+      the model of the "haiku" alias in config/models.yaml, which selects the model.
+    Default: anthropic.claude-haiku-5-5
+
+  Extractor:
+    Type: String
+    Description: >
+      How fields are extracted. claude_pdf - Claude reads the PDF directly (default).
+      textract_claude - Amazon Textract reads the text, then Claude extracts the fields.
+    Default: claude_pdf
+    AllowedValues: [claude_pdf, textract_claude]
 
   BedrockInferenceProfilePrefix:
     Type: String
@@ -164,7 +174,7 @@ Resources:
         - {Key: env, Value: !Ref Env}
         - {Key: pack, Value: !Ref Pack}
 
-  # 3. Extraction Lambda: Textract, Claude on Bedrock, checks, storage, optional Slack.
+  # 3. Extraction Lambda: Claude on Bedrock (optionally after Textract), checks, storage, Slack.
   ExtractLogGroup:
     Type: AWS::Logs::LogGroup
     Properties:
@@ -182,7 +192,10 @@ Resources:
       CodeUri: ../src/
       Handler: engine.worker.lambda_handler
       MemorySize: 512
-      Timeout: 60
+      # Sized for the model call retries: up to 3 attempts of 5 s connect + 50 s read,
+      # plus backoff (about 175 s), and the S3, Textract, DynamoDB and Slack calls.
+      # Billing follows the actual duration, so a higher limit costs nothing by itself.
+      Timeout: 240
       LoggingConfig:
         LogGroup: !Ref ExtractLogGroup
       Environment:
@@ -193,7 +206,7 @@ Resources:
           CONFIG_FILE_KEY: !Ref AllowedRatesFileKey
           PARQUET_BUCKET: !Sub "${AWS::StackName}-config-${AWS::AccountId}-${AWS::Region}"
           PARQUET_PREFIX: !Ref ParquetOutputPrefix
-          BEDROCK_MODEL_ID: !Sub "${BedrockInferenceProfilePrefix}.${BedrockModelId}"
+          EXTRACTOR: !Ref Extractor
       Policies:
         # 1. Read uploaded documents, write results.
         - S3ReadPolicy:

@@ -5,7 +5,7 @@
 
 > A serverless pipeline on AWS that checks European VAT invoices as soon as they are uploaded. Amazon Textract reads the text, **Claude Haiku 4.5 on Amazon Bedrock** extracts the key fields, and plain Python code verifies them. The whole stack is defined as code with AWS SAM.
 
-**Status:** the VAT Compliance Monitor was released as [v3.1.0](https://github.com/kevindellapiazza/document-ai-blueprint/releases/tag/v3.1.0). The project is evolving into the **Document AI Blueprint** (v4): a reusable engine for document checks with measured accuracy and cost per document. Since v3.1.0, the stack has been cleaned up for cost (see "Changes since v3.1.0").
+**Status:** the VAT Compliance Monitor was released as [v3.1.0](https://github.com/kevindellapiazza/document-ai-blueprint/releases/tag/v3.1.0). The project is evolving into the **Document AI Blueprint** (v4): a reusable engine for document checks with measured accuracy and cost per document. Since v3.1.0, the stack has been cleaned up for cost and the first v4 engine parts are in place (see "Changes since v3.1.0"). The sections above that describe v3.1.0 are rewritten when v4 is complete.
 
 ---
 
@@ -257,6 +257,13 @@ Cost and security clean-up, before the v4 work starts:
 -   **Model and region from configuration;** the Lambda can call only one model, through the EU inference profile.
 -   **Python 3.12** everywhere; CI runs tests as well as linting.
 -   **New code layout, same behaviour:** the engine in `src/engine/` (split into ingestion, extraction, validation, storage and notification), use-case files in `packs/vat_invoice_eu/`, the SAM template in `infra/`. Tests written before the move show the results did not change.
+
+First v4 engine parts (tested with faked AWS services; not yet deployed or measured on real invoices):
+
+-   **One gateway for every model call:** model names live only in `config/models.yaml`, behind aliases (`haiku`, `sonnet`). Calls use structured outputs, so a complete answer is JSON in the requested shape (a cut-off or refused answer is reported as an error), and every call reports its token usage.
+-   **Two interchangeable extractors with the same output:** `claude_pdf` (default), where Claude reads the PDF directly, and `textract_claude`, where Amazon Textract reads the text first. The template parameter `Extractor` selects one. With `claude_pdf` there is no OCR text, so the `ocr_text` field of the stored record is empty.
+-   **Default model Claude Haiku 5.5** (EU inference profile); Claude Haiku 4.5 stays available as an alias for comparison.
+-   **Extraction Lambda timeout raised to 240 seconds,** to cover the model call retries.
 
 ---
 

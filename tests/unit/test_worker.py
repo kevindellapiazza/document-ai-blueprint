@@ -3,6 +3,12 @@
 They record what the pipeline does today for a given OCR text and a given
 model answer: status, reasons, the stored record, the Parquet row, the Slack
 message and the Bedrock request. A restructure must keep every one of them green.
+
+They run with the "textract_claude" extractor (set in conftest). The move to the
+LLM gateway changed, on purpose, the Bedrock request (structured outputs, model
+alias "haiku") and how malformed model answers are handled; the tests below that
+pin those points say so. The default "claude_pdf" path is covered in
+test_worker_claude_pdf.py.
 """
 
 import io
@@ -17,6 +23,8 @@ from conftest import ENV, FIXED_TIMESTAMP
 
 GOLDEN_DIR = Path(__file__).resolve().parents[1] / "golden"
 TWO_MB = 2 * 1024 * 1024
+# The "haiku" alias of config/models.yaml, through the EU inference profile.
+HAIKU_PROFILE_ID = "eu.anthropic.claude-haiku-5-5"
 
 VALID_IT = {
     "supplier_vat_id": "IT01234567890",
@@ -141,15 +149,19 @@ def test_textract_is_called_on_the_uploaded_object(pipeline):
 
 
 def test_bedrock_request_matches_golden(pipeline):
-    """The model ID, prompt, system text and parameters sent to Bedrock."""
+    """The model ID, prompt, system text, output schema and parameters sent to Bedrock.
+
+    Changed on purpose with the LLM gateway: the call now uses the "haiku" alias
+    (Claude Haiku 5.5, effort "low", no temperature) and structured outputs.
+    """
     fakes = pipeline.fakes
     fakes.model_text = model_answer()
 
     pipeline.handler(s3_event(), None)
 
     model_id, body = fakes.bedrock_request()
-    assert model_id == ENV["BEDROCK_MODEL_ID"]
-    golden_path = GOLDEN_DIR / "bedrock_request_body.json"
+    assert model_id == HAIKU_PROFILE_ID
+    golden_path = GOLDEN_DIR / "bedrock_request_textract_claude.json"
     if os.environ.get("UPDATE_GOLDEN") == "1":
         golden_path.parent.mkdir(exist_ok=True)
         golden_path.write_text(json.dumps(body, indent=2) + "\n", encoding="utf-8")
@@ -164,20 +176,24 @@ def test_ocr_text_is_cut_at_15000_chars_in_prompt_and_3000_in_record(pipeline):
     pipeline.handler(s3_event(), None)
 
     _, body = fakes.bedrock_request()
-    prompt = body["messages"][0]["content"]
+    # The message content is a list of blocks; the prompt is its only text block.
+    [prompt_block] = body["messages"][0]["content"]
+    prompt = prompt_block["text"]
     full_text = "\n".join(fakes.ocr_lines)
     assert full_text[:15000] in prompt
     assert full_text[:15001] not in prompt
     assert stored_item(fakes)["ocr_text"] == full_text[:3000]
 
 
-def test_model_answer_inside_json_fence_is_accepted(pipeline):
+def test_model_answer_inside_json_fence_fails(pipeline):
+    """Changed on purpose: v3 cut the JSON out of a ```json fence. With structured
+    outputs the answer must be plain JSON, so a fenced answer is a failed extraction."""
     fakes = pipeline.fakes
     fakes.model_text = "Here you are:\n```json\n" + model_answer() + "\n```\n"
 
     pipeline.handler(s3_event(), None)
 
-    assert stored_item(fakes) == as_dynamo(expected_record(fakes))
+    _assert_ai_failure_record(fakes)
 
 
 def test_model_answer_inside_fence_without_language_tag_fails(pipeline):
@@ -201,14 +217,16 @@ def test_model_answer_with_numbers_as_strings_fails_the_rate_check(pipeline):
     assert item["vat_rate"] == "0.22"
 
 
-def test_model_answer_that_is_a_json_list_raises(pipeline):
+def test_model_answer_that_is_a_json_list_fails_the_invoice(pipeline):
+    """Changed on purpose: v3 crashed on a JSON list. The gateway rejects any answer
+    that is not a JSON object, so the invoice is stored as a failed extraction."""
     fakes = pipeline.fakes
     fakes.model_text = "[1, 2]"
 
-    with pytest.raises(AttributeError):
-        pipeline.handler(s3_event(), None)
+    response = pipeline.handler(s3_event(), None)
 
-    fakes.table.put_item.assert_not_called()
+    assert response == OK_RESPONSE
+    _assert_ai_failure_record(fakes)
 
 
 def test_swiss_invoice_with_che_country_is_normalised_to_ch(pipeline):

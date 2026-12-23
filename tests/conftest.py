@@ -23,7 +23,9 @@ ENV = {
     "AWS_DEFAULT_REGION": "eu-central-1",
     "AWS_ACCESS_KEY_ID": "testing",
     "AWS_SECRET_ACCESS_KEY": "testing",
-    "BEDROCK_MODEL_ID": "eu.anthropic.claude-haiku-4-5-20251001-v1:0",
+    # The characterization tests describe the Textract path; tests of the default
+    # "claude_pdf" path set EXTRACTOR themselves.
+    "EXTRACTOR": "textract_claude",
     "STATUS_TABLE_NAME": "test-status-table",
     "CONFIG_BUCKET": "test-config-bucket",
     "CONFIG_FILE_KEY": "config/allowed-vat-rates.csv",
@@ -48,6 +50,7 @@ class FakeAws:
 
     def __init__(self):
         self.pdf_header = b"%PDF-"
+        self.pdf_bytes = b"%PDF-1.7 fake invoice"
         self.ocr_lines = ["Invoice INV-1001", "Total 122.00 EUR"]
         self.model_text = "{}"
         self.slack_url = "https://hooks.slack.test/T000/B000/XXXX"
@@ -75,7 +78,9 @@ class FakeAws:
     def _get_object(self, Bucket, Key, Range=None):
         if Range is not None:
             return {"Body": io.BytesIO(self.pdf_header)}
-        return {"Body": io.BytesIO(self.rates_csv)}
+        if Key == ENV["CONFIG_FILE_KEY"]:
+            return {"Body": io.BytesIO(self.rates_csv)}
+        return {"Body": io.BytesIO(self.pdf_bytes)}  # the uploaded document
 
     def _detect_document_text(self, Document):
         blocks = [{"BlockType": "PAGE"}]
@@ -84,8 +89,13 @@ class FakeAws:
             blocks.append({"BlockType": "WORD", "Text": line.split()[0]})
         return {"Blocks": blocks}
 
-    def _invoke_model(self, modelId, body):
-        payload = {"content": [{"type": "text", "text": self.model_text}]}
+    def _invoke_model(self, modelId, body, **kwargs):
+        # Shaped like a Bedrock InvokeModel answer for Claude.
+        payload = {
+            "content": [{"type": "text", "text": self.model_text}],
+            "stop_reason": "end_turn",
+            "usage": {"input_tokens": 1000, "output_tokens": 100},
+        }
         return {"body": io.BytesIO(json.dumps(payload).encode())}
 
     # --- fake /tmp file system for the Parquet writer -----------------------
@@ -143,7 +153,7 @@ def _load_pipeline(monkeypatch, fakes):
     aws = m["aws"]
     monkeypatch.setattr(aws, "s3", lambda: fakes.s3)
     monkeypatch.setattr(aws, "textract", lambda: fakes.textract)
-    monkeypatch.setattr(aws, "bedrock_runtime", lambda: fakes.bedrock)
+    monkeypatch.setattr(aws, "llm_runtime", lambda: fakes.bedrock)
     monkeypatch.setattr(aws, "status_table", lambda: fakes.table)
     monkeypatch.setattr(aws, "ssm", lambda: fakes.ssm)
     monkeypatch.setattr(m["notify"], "HTTP_POOL", fakes.http)
@@ -176,6 +186,7 @@ def aws_env(monkeypatch):
     """Environment of the deployed Lambda, with dummy credentials and no profile."""
     monkeypatch.delenv("AWS_PROFILE", raising=False)
     monkeypatch.delenv("SLACK_PARAMETER_NAME", raising=False)
+    monkeypatch.delenv("ENGINE_CONFIG_DIR", raising=False)  # always the repo's config/
     for name, value in ENV.items():
         monkeypatch.setenv(name, value)
 
