@@ -1,11 +1,10 @@
 """
 VAT Compliance Monitor (VCM) - Extraction Engine
-Version: 2.0 (March 2026)
-Architect: Kevin Della Piazza
+Author: Kevin Della Piazza
 
 This Lambda orchestrates a hybrid extraction-validation pipeline:
 1. Vision Layer: Amazon Textract for raw OCR.
-2. Reasoning Layer: Claude 4.5 Haiku (Few-Shot) for semantic parsing.
+2. Reasoning Layer: Claude Haiku 4.5 on Amazon Bedrock (few-shot) for field extraction.
 3. Guardrail Layer: Deterministic math & regex validation.
 """
 
@@ -29,7 +28,7 @@ logger.setLevel(logging.INFO)
 s3 = boto3.client('s3')
 textract = boto3.client('textract')
 dynamodb = boto3.resource('dynamodb')
-secrets_manager = boto3.client('secretsmanager')
+ssm = boto3.client('ssm')
 
 # === CONFIGURATION ===
 # Model and region come from the SAM template. BEDROCK_MODEL_ID is an inference
@@ -43,7 +42,9 @@ CONFIG_BUCKET = os.environ['CONFIG_BUCKET']
 CONFIG_FILE_KEY = os.environ['CONFIG_FILE_KEY']
 PARQUET_BUCKET = os.environ['PARQUET_BUCKET']
 PARQUET_PREFIX = os.environ['PARQUET_PREFIX']
-SLACK_SECRET_NAME = os.environ['SLACK_SECRET_NAME']
+# Optional: SSM Parameter Store SecureString holding the Slack webhook URL.
+# Empty means Slack notifications are off.
+SLACK_PARAMETER_NAME = os.environ.get('SLACK_PARAMETER_NAME', '')
 
 table = dynamodb.Table(STATUS_TABLE_NAME)
 
@@ -96,24 +97,21 @@ def load_allowed_rates():
 
 def get_slack_webhook():
     """
-    Securely fetches the Slack Webhook URL from AWS Secrets Manager.
-    Uses caching to avoid repeated SecretValue calls.
+    Fetches the Slack webhook URL from an SSM Parameter Store SecureString.
+    Returns None when Slack is not configured. The value is cached per container.
     """
     global CACHED_SLACK_WEBHOOK_URL
+    if not SLACK_PARAMETER_NAME:
+        return None
     if CACHED_SLACK_WEBHOOK_URL:
         return CACHED_SLACK_WEBHOOK_URL
 
     try:
-        response = secrets_manager.get_secret_value(SecretId=SLACK_SECRET_NAME)
-        secret_string = response['SecretString']
-        try:
-            secret_data = json.loads(secret_string)
-            CACHED_SLACK_WEBHOOK_URL = secret_data.get('webhook_url', secret_string)
-        except json.JSONDecodeError:
-            CACHED_SLACK_WEBHOOK_URL = secret_string
+        response = ssm.get_parameter(Name=SLACK_PARAMETER_NAME, WithDecryption=True)
+        CACHED_SLACK_WEBHOOK_URL = response['Parameter']['Value']
         return CACHED_SLACK_WEBHOOK_URL
     except Exception as e:
-        logger.error(f"Error retrieving Slack secret: {e}")
+        logger.error(f"Error retrieving Slack webhook parameter: {e}")
         return None
 
 def send_slack_notification(msg):

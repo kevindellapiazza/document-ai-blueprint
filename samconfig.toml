@@ -1,0 +1,23 @@
+# AWS SAM configuration. One section per environment; the dev stack lives in its own
+# AWS account (profile docai-dev). No personal data here: optional alert addresses and
+# the Slack parameter name are passed at deploy time, for example:
+#   sam deploy --config-env dev --parameter-overrides Env=dev Pack=vat_invoice_eu \
+#     AlertEmailFrom=you@example.com AlertEmailTo=you@example.com
+version = 0.1
+
+[dev.global.parameters]
+stack_name = "docai-dev"
+region = "eu-central-1"
+profile = "docai-dev"
+template_file = "sam/template.yaml"
+
+[dev.validate.parameters]
+lint = true
+
+[dev.deploy.parameters]
+capabilities = "CAPABILITY_IAM"
+confirm_changeset = true
+resolve_s3 = true
+s3_prefix = "docai-dev"
+tags = "project=\"document-ai-blueprint\" env=\"dev\" pack=\"vat_invoice_eu\""
+parameter_overrides = "Env=\"dev\" Pack=\"vat_invoice_eu\""

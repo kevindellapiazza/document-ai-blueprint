@@ -1,34 +1,51 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Transform: AWS::Serverless-2016-10-31
 Description: >
-  VAT Compliance Monitor (VCM) - IaC Stack
-  A production-grade, serverless pipeline deployed via Infrastructure as Code (IaC). 
-  Features include decoupled service architecture, least-privilege IAM, and secure 
-  secrets management.
+  VAT Compliance Monitor - serverless invoice checks on AWS.
+  S3 upload -> Textract + Claude on Bedrock -> deterministic checks ->
+  DynamoDB and Parquet; optional Slack and email alerts. Pay-per-use only.
 
 Parameters:
-  InvoiceBucketName:
+  Env:
     Type: String
-    Description: A globally unique name for the S3 bucket to be created (Raw/Processed Invoices).
-    Default: vcm-kevin-pipeline-invoices
-  
-  SlackSecretName:
+    Description: Environment name, used in resource names and tags.
+    Default: dev
+    AllowedValues: [dev, prod]
+
+  Pack:
     Type: String
-    Description: The name of the AWS Secrets Manager secret holding the Slack Webhook URL.
-    Default: vcm/slack-webhook
-  
+    Description: Pack name, used in tags.
+    Default: vat_invoice_eu
+
+  DocumentRetentionDays:
+    Type: Number
+    Description: Days after which uploaded documents are deleted from the invoice bucket.
+    Default: 30
+    MinValue: 1
+
+  LogRetentionDays:
+    Type: Number
+    Description: Days to keep Lambda logs in CloudWatch.
+    Default: 14
+    AllowedValues: [1, 3, 5, 7, 14, 30, 60, 90]
+
+  SlackWebhookParameterName:
+    Type: String
+    Description: >
+      Optional. Name of an SSM Parameter Store SecureString holding the Slack webhook URL
+      (for example /docai/dev/slack-webhook). Empty turns Slack notifications off.
+    Default: ""
+    AllowedPattern: "^$|^/[a-zA-Z0-9_./-]+$"
+
   AlertEmailFrom:
     Type: String
-    Description: The verified SES email address to send alerts from.
-  
+    Description: Optional. Verified SES sender address for failure alerts. Empty turns email alerts off.
+    Default: ""
+
   AlertEmailTo:
     Type: String
-    Description: The email address to send failure alerts to.
-
-  ConfigBucketName:
-    Type: String
-    Description: The S3 bucket storing configuration files and analytics output (Parquet).
-    Default: vcm-config-kevin
+    Description: Optional. Recipient address for failure alerts. Empty turns email alerts off.
+    Default: ""
 
   ParquetOutputPrefix:
     Type: String
@@ -51,13 +68,32 @@ Parameters:
     Default: eu
     AllowedValues: [eu]
 
+Conditions:
+  HasSlack: !Not [!Equals [!Ref SlackWebhookParameterName, ""]]
+  HasEmailAlerts: !And
+    - !Not [!Equals [!Ref AlertEmailFrom, ""]]
+    - !Not [!Equals [!Ref AlertEmailTo, ""]]
+
+# Bucket names are built from the stack name, account and region so that they are
+# unique and never written in the repository. The stack name must be lowercase.
+# They are written with !Sub (not !Ref) to avoid a circular dependency between the
+# buckets, their S3 event notifications and the Lambda IAM policies.
+
+Globals:
+  Function:
+    Runtime: python3.12
+    Tags:
+      project: document-ai-blueprint
+      env: !Ref Env
+      pack: !Ref Pack
+
 Resources:
-  # 1a. S3 Invoice Bucket (Input and Processing)
-  # Block Public Access, Versioning, and Encryption enabled by default.
+  # 1a. Invoice bucket: uploaded PDFs land in raw/ and trigger the extraction Lambda.
+  #     Documents are deleted after DocumentRetentionDays; old versions after 7 days.
   InvoiceBucket:
     Type: AWS::S3::Bucket
     Properties:
-      BucketName: !Ref InvoiceBucketName
+      BucketName: !Sub "${AWS::StackName}-invoices-${AWS::AccountId}-${AWS::Region}"
       PublicAccessBlockConfiguration:
         BlockPublicAcls: true
         BlockPublicPolicy: true
@@ -69,13 +105,25 @@ Resources:
         ServerSideEncryptionConfiguration:
           - ServerSideEncryptionByDefault:
               SSEAlgorithm: AES256
+      LifecycleConfiguration:
+        Rules:
+          - Id: expire-documents
+            Status: Enabled
+            ExpirationInDays: !Ref DocumentRetentionDays
+            NoncurrentVersionExpiration:
+              NoncurrentDays: 7
+            AbortIncompleteMultipartUpload:
+              DaysAfterInitiation: 1
+      Tags:
+        - {Key: project, Value: document-ai-blueprint}
+        - {Key: env, Value: !Ref Env}
+        - {Key: pack, Value: !Ref Pack}
 
-  # 1b. S3 Config/Analytics Bucket
-  # S3 bucket for Parquet data and configuration CSV.
+  # 1b. Config and analytics bucket: VAT rates CSV and Parquet results.
   ConfigBucket:
     Type: AWS::S3::Bucket
     Properties:
-      BucketName: !Ref ConfigBucketName
+      BucketName: !Sub "${AWS::StackName}-config-${AWS::AccountId}-${AWS::Region}"
       PublicAccessBlockConfiguration:
         BlockPublicAcls: true
         BlockPublicPolicy: true
@@ -85,91 +133,84 @@ Resources:
         ServerSideEncryptionConfiguration:
           - ServerSideEncryptionByDefault:
               SSEAlgorithm: AES256
-              
-  # 2. DynamoDB Status Table
-  # Stores the real-time status of each invoice. PITR enabled for resilience.
+      LifecycleConfiguration:
+        Rules:
+          - Id: abort-incomplete-uploads
+            Status: Enabled
+            AbortIncompleteMultipartUpload:
+              DaysAfterInitiation: 1
+      Tags:
+        - {Key: project, Value: document-ai-blueprint}
+        - {Key: env, Value: !Ref Env}
+        - {Key: pack, Value: !Ref Pack}
+
+  # 2. DynamoDB status table (pay-per-request). The stream exists only when email
+  #    alerts are on, because the alert Lambda is its only consumer.
   InvoiceStatusTable:
     Type: AWS::DynamoDB::Table
     Properties:
-      TableName: vcm-invoice-status-iac
+      TableName: !Sub "${AWS::StackName}-invoice-status"
       AttributeDefinitions: [{AttributeName: invoice_id, AttributeType: S}]
       KeySchema: [{AttributeName: invoice_id, KeyType: HASH}]
       BillingMode: PAY_PER_REQUEST
       PointInTimeRecoverySpecification:
         PointInTimeRecoveryEnabled: true
-      StreamSpecification:
-        StreamViewType: NEW_AND_OLD_IMAGES # Triggers VcmAlertLambda
+      StreamSpecification: !If
+        - HasEmailAlerts
+        - StreamViewType: NEW_AND_OLD_IMAGES
+        - !Ref AWS::NoValue
+      Tags:
+        - {Key: project, Value: document-ai-blueprint}
+        - {Key: env, Value: !Ref Env}
+        - {Key: pack, Value: !Ref Pack}
 
-  # 3. Preprocessing Lambda (Docker-based OCR)
-  # Orchestrates the OCR process using a heavy Docker image.
-  VcmPreprocessFunction:
-    Type: AWS::Serverless::Function
+  # 3. Extraction Lambda: Textract, Claude on Bedrock, checks, storage, optional Slack.
+  ExtractLogGroup:
+    Type: AWS::Logs::LogGroup
     Properties:
-      FunctionName: vcm-preprocess-lambda-iac
-      PackageType: Image
-      Architectures: [x86_64]
-      MemorySize: 2048
-      Timeout: 90 # Extended timeout for OCRmyPDF process
-      Policies:
-        # IAM: Least-privilege R/W to specific S3 prefixes
-        - Statement:
-            - Effect: Allow
-              Action: [s3:GetObject, s3:HeadObject]
-              Resource: !Sub "arn:aws:s3:::${InvoiceBucketName}/raw/*"
-            - Effect: Allow
-              Action: [s3:PutObject]
-              Resource: !Sub "arn:aws:s3:::${InvoiceBucketName}/processed/*"
-      Events:
-        InvoiceUploadTrigger:
-          Type: S3
-          Properties:
-            Bucket: !Ref InvoiceBucket
-            Events: s3:ObjectCreated:*
-            Filter:
-              S3Key: {Rules: [{Name: prefix, Value: raw/}, {Name: suffix, Value: .pdf}]}
-    Metadata:
-      DockerTag: latest
-      DockerContext: ../docker
-      Dockerfile: Dockerfile
+      LogGroupName: !Sub "/aws/lambda/${AWS::StackName}-extract"
+      RetentionInDays: !Ref LogRetentionDays
+      Tags:
+        - {Key: project, Value: document-ai-blueprint}
+        - {Key: env, Value: !Ref Env}
+        - {Key: pack, Value: !Ref Pack}
 
-  # 4. Textract Lambda (Core Logic)
-  # Extracts data, validates VAT rules, stores status, and sends Slack notification.
   VcmTextractLambda:
     Type: AWS::Serverless::Function
     Properties:
-      FunctionName: vcm-textract-lambda-iac
+      FunctionName: !Sub "${AWS::StackName}-extract"
       CodeUri: ../src/vcm-textract-lambda/
       Handler: app.lambda_handler
-      Runtime: python3.12
       MemorySize: 512
       Timeout: 60
+      LoggingConfig:
+        LogGroup: !Ref ExtractLogGroup
       Environment:
         Variables:
           STATUS_TABLE_NAME: !Ref InvoiceStatusTable
-          SLACK_SECRET_NAME: !Ref SlackSecretName
-          CONFIG_BUCKET: !Ref ConfigBucketName
+          SLACK_PARAMETER_NAME: !Ref SlackWebhookParameterName
+          CONFIG_BUCKET: !Sub "${AWS::StackName}-config-${AWS::AccountId}-${AWS::Region}"
           CONFIG_FILE_KEY: !Ref AllowedRatesFileKey
-          PARQUET_BUCKET: !Ref ConfigBucketName
+          PARQUET_BUCKET: !Sub "${AWS::StackName}-config-${AWS::AccountId}-${AWS::Region}"
           PARQUET_PREFIX: !Ref ParquetOutputPrefix
           BEDROCK_MODEL_ID: !Sub "${BedrockInferenceProfilePrefix}.${BedrockModelId}"
       Policies:
-        # 1. IAM: Secure access to Secrets Manager
+        # 1. Read uploaded documents, write results.
+        - S3ReadPolicy:
+            BucketName: !Sub "${AWS::StackName}-invoices-${AWS::AccountId}-${AWS::Region}"
+        - DynamoDBWritePolicy: {TableName: !Ref InvoiceStatusTable}
         - Statement:
           - Effect: Allow
-            Action: [secretsmanager:GetSecretValue]
-            Resource: !Sub "arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${SlackSecretName}-*"
-        # 2. General access (S3, DynamoDB, Textract)
-        - S3ReadPolicy: {BucketName: !Ref InvoiceBucketName}
-        - DynamoDBWritePolicy: {TableName: !Ref InvoiceStatusTable}
-        - TextractPolicy: {Statement: [{Effect: Allow, Action: ['textract:AnalyzeDocument', 'textract:DetectDocumentText'], Resource: '*'}]}
-        # 3. Access to configuration/parquet buckets (using new parameters)
+            Action: [textract:DetectDocumentText]
+            Resource: "*"
+        # 2. Config CSV (read) and Parquet output (write).
         - Statement:
           - Effect: Allow
             Action: [s3:GetObject, s3:PutObject]
-            Resource: 
-              - !Sub "arn:aws:s3:::${ConfigBucketName}/${AllowedRatesFileKey}"
-              - !Sub "arn:aws:s3:::${ConfigBucketName}/${ParquetOutputPrefix}*"
-        # 4. Bedrock: only the configured model, only through the EU inference profile.
+            Resource:
+              - !Sub "arn:aws:s3:::${AWS::StackName}-config-${AWS::AccountId}-${AWS::Region}/${AllowedRatesFileKey}"
+              - !Sub "arn:aws:s3:::${AWS::StackName}-config-${AWS::AccountId}-${AWS::Region}/${ParquetOutputPrefix}*"
+        # 3. Bedrock: only the configured model, only through the EU inference profile.
         #    The profile routes to EU regions, so the foundation model is allowed in any
         #    region but only when called through that profile.
         - Statement:
@@ -182,39 +223,61 @@ Resources:
             Condition:
               StringEquals:
                 bedrock:InferenceProfileArn: !Sub "arn:aws:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/${BedrockInferenceProfilePrefix}.${BedrockModelId}"
-        # 5. Marketplace: needed only for the first call to a Marketplace model in a new account.
+        # 4. Marketplace: needed only for the first call to a Marketplace model in a new account.
         - Statement:
           - Effect: Allow
             Action:
               - aws-marketplace:ViewSubscriptions
               - aws-marketplace:Subscribe
             Resource: "*"
+        # 5. Slack webhook from SSM Parameter Store (only when Slack is on). The default
+        #    aws/ssm key decrypts SecureString values for callers allowed by this policy.
+        - !If
+          - HasSlack
+          - Statement:
+            - Effect: Allow
+              Action: ssm:GetParameter
+              Resource: !Sub "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter${SlackWebhookParameterName}"
+          - !Ref AWS::NoValue
       Events:
-        PreprocessCompleteTrigger:
+        InvoiceUploadTrigger:
           Type: S3
           Properties:
             Bucket: !Ref InvoiceBucket
             Events: s3:ObjectCreated:*
             Filter:
-              S3Key: {Rules: [{Name: prefix, Value: processed/}, {Name: suffix, Value: .pdf}]}
+              S3Key: {Rules: [{Name: prefix, Value: raw/}, {Name: suffix, Value: .pdf}]}
 
-  # 5. Alert Lambda (SES)
-  # Triggers on DynamoDB status=FAIL to send a critical email alert.
+  # 4. Alert Lambda (SES): created only when both alert addresses are set.
+  #    Triggered by DynamoDB inserts with status FAIL.
+  AlertLogGroup:
+    Type: AWS::Logs::LogGroup
+    Condition: HasEmailAlerts
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${AWS::StackName}-alert"
+      RetentionInDays: !Ref LogRetentionDays
+      Tags:
+        - {Key: project, Value: document-ai-blueprint}
+        - {Key: env, Value: !Ref Env}
+        - {Key: pack, Value: !Ref Pack}
+
   VcmAlertLambda:
     Type: AWS::Serverless::Function
+    Condition: HasEmailAlerts
     Properties:
-      FunctionName: vcm-alert-lambda-iac
+      FunctionName: !Sub "${AWS::StackName}-alert"
       CodeUri: ../src/vcm-alert-lambda/
       Handler: lambda_function.lambda_handler
-      Runtime: python3.12
       MemorySize: 128
       Timeout: 30
+      LoggingConfig:
+        LogGroup: !Ref AlertLogGroup
       Environment:
         Variables:
           ALERT_EMAIL_FROM: !Ref AlertEmailFrom
           ALERT_EMAIL_TO: !Ref AlertEmailTo
       Policies:
-        # IAM: Least-privilege SES (only for the verified source identity)
+        # SES only for the verified sender identity.
         - Statement:
           - Effect: Allow
             Action:
@@ -231,16 +294,15 @@ Resources:
             FilterCriteria:
               Filters:
                 - Pattern: '{ "eventName": ["INSERT"], "dynamodb": { "NewImage": { "status": { "S": ["FAIL"] } } } }'
-  
-  # 6. Data Analytics Layer (Glue)
-  # Defines the Glue database and crawler to catalog Parquet files for Athena querying.
+
+  # 5. Analytics: Glue database and an on-demand crawler (no schedule) for Athena.
   GlueDatabase:
     Type: AWS::Glue::Database
     Properties:
       CatalogId: !Ref AWS::AccountId
       DatabaseInput:
-        Name: vcm_analytics_db
-        Description: "Database for the VAT Compliance Monitor analytics data."
+        Name: !Sub "docai_analytics_${Env}"
+        Description: "Analytics data of the VAT Compliance Monitor."
 
   GlueCrawlerRole:
     Type: AWS::IAM::Role
@@ -254,7 +316,6 @@ Resources:
       ManagedPolicyArns:
         - arn:aws:iam::aws:policy/service-role/AWSGlueServiceRole
       Policies:
-        # IAM: Granular access to the Parquet and config buckets
         - PolicyName: S3AccessForGlueCrawler
           PolicyDocument:
             Version: '2012-10-17'
@@ -262,19 +323,27 @@ Resources:
               - Effect: Allow
                 Action: [s3:GetObject, s3:ListBucket]
                 Resource:
-                  - !Sub "arn:aws:s3:::${ConfigBucketName}"
-                  - !Sub "arn:aws:s3:::${ConfigBucketName}/${ParquetOutputPrefix}*"
+                  - !Sub "arn:aws:s3:::${AWS::StackName}-config-${AWS::AccountId}-${AWS::Region}"
+                  - !Sub "arn:aws:s3:::${AWS::StackName}-config-${AWS::AccountId}-${AWS::Region}/${ParquetOutputPrefix}*"
+      Tags:
+        - {Key: project, Value: document-ai-blueprint}
+        - {Key: env, Value: !Ref Env}
+        - {Key: pack, Value: !Ref Pack}
 
   VcmDataCrawler:
     Type: AWS::Glue::Crawler
-    DependsOn: [ConfigBucket, GlueDatabase]
+    DependsOn: [ConfigBucket]
     Properties:
-      Name: vcm-data-crawler
+      Name: !Sub "${AWS::StackName}-crawler"
       Role: !GetAtt GlueCrawlerRole.Arn
       DatabaseName: !Ref GlueDatabase
       Targets:
         S3Targets:
-          - Path: !Sub "s3://${ConfigBucketName}/${ParquetOutputPrefix}"
+          - Path: !Sub "s3://${AWS::StackName}-config-${AWS::AccountId}-${AWS::Region}/${ParquetOutputPrefix}"
       SchemaChangePolicy:
         UpdateBehavior: "UPDATE_IN_DATABASE"
         DeleteBehavior: "LOG"
+      Tags:
+        project: document-ai-blueprint
+        env: !Ref Env
+        pack: !Ref Pack

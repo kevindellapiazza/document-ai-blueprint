@@ -21,7 +21,6 @@ htmlcov/
 
 # AWS & SAM build artifacts
 .aws-sam/
-samconfig.toml
 
 # macOS & VS Code
 .DS_Store
