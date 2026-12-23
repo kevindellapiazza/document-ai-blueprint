@@ -4,6 +4,9 @@
 dev = [
     "pytest==9.2.0",
     "ruff==0.17.8",
+    # Imported by the Lambda code under test; same pyarrow pin as the Lambda.
+    "boto3==1.45.7",
+    "pyarrow==27.0.0",
 ]
 
 [tool.ruff]
