@@ -16,8 +16,12 @@ line-length = 100
 target-version = "py312"
 
 [tool.ruff.lint]
-select = ["E", "F", "W"]
+# C901: keep functions small and readable (McCabe complexity).
+select = ["E", "F", "W", "C901"]
 exclude = ["build", ".venv", "env"]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 10
 
 [tool.pytest.ini_options]
 addopts = "-ra -q"

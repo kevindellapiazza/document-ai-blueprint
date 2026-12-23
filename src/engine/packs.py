@@ -91,16 +91,55 @@ def packs_dir() -> Path:
 
 def load_pack(name: str, root: Path | None = None) -> Pack:
     """Load and check the pack called `name` under `root` (default: PACKS_DIR)."""
+    path = _pack_path(name, root)
+
+    def fail(message: str):
+        raise PackError(f"pack {name!r}: {message}")
+
+    def pack_file(relative, what) -> Path:
+        return _pack_file(path, relative, what, fail)
+
+    manifest = _read_manifest(path / "pack.yaml", fail)
+    _check_manifest(manifest, name, fail)
+    schema_path = pack_file(manifest.get("schema", "schema.json"), "schema")
+    schema, fields_model = _load_schema(schema_path, fail)
+    prompt_path = pack_file(manifest.get("prompt", "prompt.md"), "prompt")
+    instructions = _load_instructions(prompt_path, fail)
+    reference = _load_reference(manifest.get("reference") or {}, pack_file, fail)
+    preprocessing = _preprocessing_steps(manifest.get("preprocessing") or [], fail)
+    rules, normalizer, module = _load_rules(name, path, manifest["rules"], fail)
+
+    return Pack(
+        name=name,
+        path=path,
+        extractor=manifest["extractor"],
+        model_alias=manifest["model_alias"],
+        task=ExtractionTask(
+            system=manifest["system_prompt"].strip(),
+            instructions=instructions,
+            schema=schema,
+            model_alias=manifest["model_alias"],
+        ),
+        fields_model=fields_model,
+        rules=rules,
+        reference=reference,
+        preprocessing=preprocessing,
+        normalizer=normalizer,
+        rules_module=module,
+    )
+
+
+def _pack_path(name, root: Path | None) -> Path:
     if not isinstance(name, str) or not PACK_NAME_PATTERN.match(name):
         raise PackError(f"invalid pack name {name!r}: use lower-case letters, digits and _")
     path = Path(root or packs_dir()) / name
     manifest_path = path / "pack.yaml"
     if not manifest_path.is_file():
         raise PackError(f"pack {name!r}: {manifest_path} not found")
+    return path
 
-    def fail(message: str):
-        raise PackError(f"pack {name!r}: {message}")
 
+def _read_manifest(manifest_path: Path, fail) -> dict:
     with open(manifest_path, encoding="utf-8") as f:
         try:
             manifest = yaml.safe_load(f)
@@ -108,6 +147,10 @@ def load_pack(name: str, root: Path | None = None) -> Pack:
             fail(f"pack.yaml is not valid YAML: {e}")
     if not isinstance(manifest, dict):
         fail("pack.yaml must contain a mapping")
+    return manifest
+
+
+def _check_manifest(manifest: dict, name: str, fail) -> None:
     missing = REQUIRED_KEYS - set(manifest)
     if missing:
         fail(f"pack.yaml is missing {sorted(missing)}")
@@ -122,18 +165,20 @@ def load_pack(name: str, root: Path | None = None) -> Pack:
         if not isinstance(manifest[key], str) or not manifest[key].strip():
             fail(f"{key} must be a non-empty string")
 
-    def pack_file(relative, what) -> Path:
-        if not isinstance(relative, str) or not relative:
-            fail(f"{what}: expected a file name")
-        file_path = (path / relative).resolve()
-        if path.resolve() not in file_path.parents:
-            fail(f"{what}: {relative!r} must be inside the pack folder")
-        if not file_path.is_file():
-            fail(f"{what}: file {relative!r} not found")
-        return file_path
 
-    # Schema: the structured-output format, and the Pydantic model built from it.
-    schema_path = pack_file(manifest.get("schema", "schema.json"), "schema")
+def _pack_file(path: Path, relative, what, fail) -> Path:
+    if not isinstance(relative, str) or not relative:
+        fail(f"{what}: expected a file name")
+    file_path = (path / relative).resolve()
+    if path.resolve() not in file_path.parents:
+        fail(f"{what}: {relative!r} must be inside the pack folder")
+    if not file_path.is_file():
+        fail(f"{what}: file {relative!r} not found")
+    return file_path
+
+
+def _load_schema(schema_path: Path, fail) -> tuple[dict, type[BaseModel]]:
+    """The structured-output format, and the Pydantic model built from it."""
     try:
         schema = json.loads(schema_path.read_text(encoding="utf-8"))
     except json.JSONDecodeError as e:
@@ -142,18 +187,18 @@ def load_pack(name: str, root: Path | None = None) -> Pack:
         fields_model = schema_model.build_model(schema)
     except schema_model.SchemaError as e:
         fail(str(e))
+    return schema, fields_model
 
-    instructions = pack_file(manifest.get("prompt", "prompt.md"), "prompt").read_text(
-        encoding="utf-8"
-    )
+
+def _load_instructions(prompt_path: Path, fail) -> str:
+    instructions = prompt_path.read_text(encoding="utf-8")
     if not instructions.strip():
         fail("prompt file is empty")
+    return instructions
 
-    reference = _load_reference(manifest.get("reference") or {}, pack_file, fail)
-    preprocessing = _preprocessing_steps(manifest.get("preprocessing") or [], fail)
 
-    # Rules: Python code from the pack folder, registered by name in RULES.
-    rule_names = manifest["rules"]
+def _load_rules(name: str, path: Path, rule_names, fail):
+    """Rules: Python code from the pack folder, registered by name in RULES."""
     if not isinstance(rule_names, list) or not all(isinstance(r, str) for r in rule_names):
         fail("rules must be a list of rule names")
     module = _load_rules_module(name, path / "rules.py", fail) if rule_names else None
@@ -164,25 +209,8 @@ def load_pack(name: str, root: Path | None = None) -> Pack:
     if unknown_rules:
         fail(f"rules {unknown_rules} are listed in pack.yaml but not defined in RULES")
     normalizer = getattr(module, "normalize", None) if module else None
-
-    return Pack(
-        name=name,
-        path=path,
-        extractor=manifest["extractor"],
-        model_alias=manifest["model_alias"],
-        task=ExtractionTask(
-            system=manifest["system_prompt"].strip(),
-            instructions=instructions,
-            schema=schema,
-            model_alias=manifest["model_alias"],
-        ),
-        fields_model=fields_model,
-        rules=tuple((r, registry[r]) for r in rule_names),
-        reference=reference,
-        preprocessing=preprocessing,
-        normalizer=normalizer,
-        rules_module=module,
-    )
+    rules = tuple((r, registry[r]) for r in rule_names)
+    return rules, normalizer, module
 
 
 def _load_reference(entries, pack_file, fail) -> dict[str, list[dict]]:

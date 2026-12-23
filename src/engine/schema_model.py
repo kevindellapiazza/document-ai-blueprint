@@ -52,27 +52,44 @@ def _annotation(node: Any, path: str, name_hint: str):
     """Return the Python type for one schema node, checking it on the way."""
     if not isinstance(node, dict):
         _fail(path, "expected a JSON object describing a value")
-
     if "anyOf" in node:
-        extra = set(node) - {"anyOf", "description"}
-        if extra:
-            _fail(path, f"keywords {sorted(extra)} cannot be combined with anyOf")
-        options = node["anyOf"]
-        if (
-            not isinstance(options, list)
-            or len(options) != 2
-            or {"type": "null"} not in options
-        ):
-            _fail(
-                path,
-                'anyOf is supported only for a nullable value: '
-                '[<schema>, {"type": "null"}]',
-            )
-        other = options[0] if options[1] == {"type": "null"} else options[1]
-        if other == {"type": "null"}:
-            _fail(path, "anyOf needs one schema that is not null")
-        return _annotation(other, f"{path}.anyOf", name_hint) | None
+        return _nullable(node, path, name_hint)
+    json_type = _checked_type(node, path)
+    if json_type == "object":
+        return build_model(node, path, name_hint)
+    if json_type == "array":
+        if "items" not in node:
+            _fail(path, 'an array needs "items"')
+        return list[_annotation(node["items"], f"{path}.items", f"{name_hint}Item")]
+    if json_type == "string" and "enum" in node:
+        return _enum(node["enum"], path)
+    return _SCALARS[json_type]
 
+
+def _nullable(node: dict, path: str, name_hint: str):
+    """A nullable value: "anyOf": [<schema>, {"type": "null"}]."""
+    extra = set(node) - {"anyOf", "description"}
+    if extra:
+        _fail(path, f"keywords {sorted(extra)} cannot be combined with anyOf")
+    options = node["anyOf"]
+    if (
+        not isinstance(options, list)
+        or len(options) != 2
+        or {"type": "null"} not in options
+    ):
+        _fail(
+            path,
+            'anyOf is supported only for a nullable value: '
+            '[<schema>, {"type": "null"}]',
+        )
+    other = options[0] if options[1] == {"type": "null"} else options[1]
+    if other == {"type": "null"}:
+        _fail(path, "anyOf needs one schema that is not null")
+    return _annotation(other, f"{path}.anyOf", name_hint) | None
+
+
+def _checked_type(node: dict, path: str) -> str:
+    """Return the node's "type" after checking it and the keywords next to it."""
     json_type = node.get("type")
     unsupported_keywords = sorted(
         k for k in node if k in {"$ref", "$defs", "allOf", "oneOf", "not", "const"}
@@ -89,7 +106,6 @@ def _annotation(node: Any, path: str, name_hint: str):
         )
     if json_type not in SUPPORTED_TYPES:
         _fail(path, f"type must be one of {list(SUPPORTED_TYPES)}, got {json_type!r}")
-
     unsupported = set(node) - _ALLOWED_KEYS[json_type]
     if unsupported:
         _fail(
@@ -97,21 +113,15 @@ def _annotation(node: Any, path: str, name_hint: str):
             f"keywords {sorted(unsupported)} are not supported for type {json_type!r}; "
             f"allowed: {sorted(_ALLOWED_KEYS[json_type])}",
         )
+    return json_type
 
-    if json_type == "object":
-        return build_model(node, path, name_hint)
-    if json_type == "array":
-        if "items" not in node:
-            _fail(path, 'an array needs "items"')
-        return list[_annotation(node["items"], f"{path}.items", f"{name_hint}Item")]
-    if json_type == "string" and "enum" in node:
-        values = node["enum"]
-        if not values or not isinstance(values, list) or not all(
-            isinstance(v, str) for v in values
-        ):
-            _fail(path, "enum must be a non-empty list of strings")
-        return Literal[tuple(values)]
-    return _SCALARS[json_type]
+
+def _enum(values: Any, path: str):
+    if not values or not isinstance(values, list) or not all(
+        isinstance(v, str) for v in values
+    ):
+        _fail(path, "enum must be a non-empty list of strings")
+    return Literal[tuple(values)]
 
 
 def build_model(node: dict, path: str = "$", name: str = "Fields") -> type[BaseModel]:

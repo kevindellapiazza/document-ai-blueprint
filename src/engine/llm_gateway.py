@@ -93,42 +93,48 @@ def load_models(path: Path) -> dict[str, ModelConfig]:
             f"got {prefix!r}"
         )
 
-    models = {}
-    for alias, entry in (raw.get("aliases") or {}).items():
-        if not isinstance(entry, dict):
-            raise ModelConfigError(f"alias {alias!r}: expected a mapping of settings")
-        model_id = entry.get("model_id")
-        max_tokens = entry.get("max_tokens")
-        effort = entry.get("effort")
-        temperature = entry.get("temperature")
-        if not model_id or not isinstance(model_id, str):
-            raise ModelConfigError(f"alias {alias!r}: model_id is required")
-        if isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or max_tokens <= 0:
-            raise ModelConfigError(f"alias {alias!r}: max_tokens must be a positive integer")
-        if effort is not None and effort not in ALLOWED_EFFORT:
-            raise ModelConfigError(
-                f"alias {alias!r}: effort must be one of {sorted(ALLOWED_EFFORT)}"
-            )
-        if temperature is not None and (
-            isinstance(temperature, bool) or not isinstance(temperature, (int, float))
-        ):
-            raise ModelConfigError(f"alias {alias!r}: temperature must be a number")
-        if effort is not None and temperature is not None:
-            raise ModelConfigError(
-                f"alias {alias!r}: set either effort (newer models) or temperature "
-                "(Claude Haiku 4.5), not both"
-            )
-        models[alias] = ModelConfig(
-            alias=alias,
-            model_id=model_id,
-            inference_profile_id=f"{prefix}.{model_id}",
-            max_tokens=max_tokens,
-            effort=effort,
-            temperature=temperature,
-        )
+    models = {
+        alias: _model_config(alias, entry, prefix)
+        for alias, entry in (raw.get("aliases") or {}).items()
+    }
     if not models:
         raise ModelConfigError("no aliases defined")
     return models
+
+
+def _model_config(alias: str, entry, prefix: str) -> ModelConfig:
+    """Check the settings of one alias in models.yaml."""
+    if not isinstance(entry, dict):
+        raise ModelConfigError(f"alias {alias!r}: expected a mapping of settings")
+    model_id = entry.get("model_id")
+    max_tokens = entry.get("max_tokens")
+    effort = entry.get("effort")
+    temperature = entry.get("temperature")
+    if not model_id or not isinstance(model_id, str):
+        raise ModelConfigError(f"alias {alias!r}: model_id is required")
+    if isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or max_tokens <= 0:
+        raise ModelConfigError(f"alias {alias!r}: max_tokens must be a positive integer")
+    if effort is not None and effort not in ALLOWED_EFFORT:
+        raise ModelConfigError(
+            f"alias {alias!r}: effort must be one of {sorted(ALLOWED_EFFORT)}"
+        )
+    if temperature is not None and (
+        isinstance(temperature, bool) or not isinstance(temperature, (int, float))
+    ):
+        raise ModelConfigError(f"alias {alias!r}: temperature must be a number")
+    if effort is not None and temperature is not None:
+        raise ModelConfigError(
+            f"alias {alias!r}: set either effort (newer models) or temperature "
+            "(Claude Haiku 4.5), not both"
+        )
+    return ModelConfig(
+        alias=alias,
+        model_id=model_id,
+        inference_profile_id=f"{prefix}.{model_id}",
+        max_tokens=max_tokens,
+        effort=effort,
+        temperature=temperature,
+    )
 
 
 def build_request(
