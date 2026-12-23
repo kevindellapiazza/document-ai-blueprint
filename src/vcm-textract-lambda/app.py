@@ -32,10 +32,13 @@ textract = boto3.client('textract')
 dynamodb = boto3.resource('dynamodb')
 secrets_manager = boto3.client('secretsmanager')
 
-# === BEDROCK CLIENT ===
-bedrock = boto3.client(service_name='bedrock-runtime', region_name='eu-central-1')
-
 # === CONFIGURATION ===
+# Model and region come from the SAM template. BEDROCK_MODEL_ID is an inference
+# profile ID (e.g. "eu.anthropic.claude-haiku-4-5-20251001-v1:0"), so no account
+# number is needed. The profile is called in the stack's own region (AWS_REGION,
+# set by the Lambda runtime), which is also the region the IAM policy allows.
+BEDROCK_MODEL_ID = os.environ['BEDROCK_MODEL_ID']
+BEDROCK_REGION = os.environ['AWS_REGION']
 STATUS_TABLE_NAME = os.environ['STATUS_TABLE_NAME']
 CONFIG_BUCKET = os.environ['CONFIG_BUCKET']
 CONFIG_FILE_KEY = os.environ['CONFIG_FILE_KEY']
@@ -44,6 +47,9 @@ PARQUET_PREFIX = os.environ['PARQUET_PREFIX']
 SLACK_SECRET_NAME = os.environ['SLACK_SECRET_NAME']
 
 table = dynamodb.Table(STATUS_TABLE_NAME)
+
+# === BEDROCK CLIENT ===
+bedrock = boto3.client(service_name='bedrock-runtime', region_name=BEDROCK_REGION)
 
 # === GLOBAL CACHE ===
 CACHED_SLACK_WEBHOOK_URL = None
@@ -234,7 +240,7 @@ Return ONLY valid JSON. No preamble, no markdown.
 
     try:
         response = bedrock.invoke_model(
-            modelId="arn:aws:bedrock:eu-central-1:099220985688:inference-profile/eu.anthropic.claude-haiku-4-5-20251001-v1:0",
+            modelId=BEDROCK_MODEL_ID,
             body=body
         )
         response_body = json.loads(response.get("body").read())

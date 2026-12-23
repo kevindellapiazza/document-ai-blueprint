@@ -40,6 +40,17 @@ Parameters:
     Description: The full S3 key for the allowed VAT rates configuration file.
     Default: config/allowed-vat-rates.csv
 
+  BedrockModelId:
+    Type: String
+    Description: Bedrock foundation model ID used for extraction.
+    Default: anthropic.claude-haiku-4-5-20251001-v1:0
+
+  BedrockInferenceProfilePrefix:
+    Type: String
+    Description: Cross-region inference profile prefix. "eu" keeps inference in EU regions.
+    Default: eu
+    AllowedValues: [eu]
+
 Resources:
   # 1a. S3 Invoice Bucket (Input and Processing)
   # Block Public Access, Versioning, and Encryption enabled by default.
@@ -140,6 +151,7 @@ Resources:
           CONFIG_FILE_KEY: !Ref AllowedRatesFileKey
           PARQUET_BUCKET: !Ref ConfigBucketName
           PARQUET_PREFIX: !Ref ParquetOutputPrefix
+          BEDROCK_MODEL_ID: !Sub "${BedrockInferenceProfilePrefix}.${BedrockModelId}"
       Policies:
         # 1. IAM: Secure access to Secrets Manager
         - Statement:
@@ -157,19 +169,25 @@ Resources:
             Resource: 
               - !Sub "arn:aws:s3:::${ConfigBucketName}/${AllowedRatesFileKey}"
               - !Sub "arn:aws:s3:::${ConfigBucketName}/${ParquetOutputPrefix}*"
-        # 4. Bedrock AI model access
+        # 4. Bedrock: only the configured model, only through the EU inference profile.
+        #    The profile routes to EU regions, so the foundation model is allowed in any
+        #    region but only when called through that profile.
         - Statement:
           - Effect: Allow
             Action: bedrock:InvokeModel
-            Resource: arn:aws:bedrock:eu-central-1::foundation-model/anthropic.claude-3-haiku-20240307-v1:0
-        # 4. Marketplace Subscription Check
+            Resource: !Sub "arn:aws:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/${BedrockInferenceProfilePrefix}.${BedrockModelId}"
+          - Effect: Allow
+            Action: bedrock:InvokeModel
+            Resource: !Sub "arn:aws:bedrock:*::foundation-model/${BedrockModelId}"
+            Condition:
+              StringEquals:
+                bedrock:InferenceProfileArn: !Sub "arn:aws:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/${BedrockInferenceProfilePrefix}.${BedrockModelId}"
+        # 5. Marketplace: needed only for the first call to a Marketplace model in a new account.
         - Statement:
           - Effect: Allow
-            Action: 
-              - bedrock:InvokeModel
+            Action:
               - aws-marketplace:ViewSubscriptions
               - aws-marketplace:Subscribe
-              - aws-marketplace:Unsubscribe
             Resource: "*"
       Events:
         PreprocessCompleteTrigger:
