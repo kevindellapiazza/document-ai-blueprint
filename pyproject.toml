@@ -20,3 +20,5 @@ exclude = ["build", ".venv", "env"]
 [tool.pytest.ini_options]
 addopts = "-ra -q"
 testpaths = ["tests"]
+# The Lambda package root is src/, so the engine is imported as "engine".
+pythonpath = ["src"]

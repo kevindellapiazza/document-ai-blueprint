@@ -9,7 +9,7 @@ version = 0.1
 stack_name = "docai-dev"
 region = "eu-central-1"
 profile = "docai-dev"
-template_file = "sam/template.yaml"
+template_file = "infra/template.yaml"
 
 [dev.validate.parameters]
 lint = true

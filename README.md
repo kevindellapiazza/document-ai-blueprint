@@ -85,7 +85,7 @@ The data is organized in three layers, following the Medallion Architecture appr
 
 ## Key features
 
-1.  **Infrastructure as Code:** S3 buckets, DynamoDB table, the Lambda functions, IAM roles, log groups and event triggers are defined in one `sam/template.yaml` file and deployed with `sam deploy`.
+1.  **Infrastructure as Code:** S3 buckets, DynamoDB table, the Lambda functions, IAM roles, log groups and event triggers are defined in one `infra/template.yaml` file and deployed with `sam deploy`.
 
 2.  **Scanned PDFs without extra steps:** Amazon Textract reads scanned pages directly, so no separate OCR step is needed.
 
@@ -125,7 +125,7 @@ Cost: an interface endpoint costs 0.012 USD per hour per Availability Zone in Fr
 The model's output is never trusted on its own. After extraction, Python code applies three groups of checks:
 
 1.  **VAT ID format:** the supplier's VAT ID must match the national pattern for its country (IT, DE, FR, ES, CH, BE).
-2.  **Allowed VAT rate:** the rate must be in the table of allowed rates for that country ([`config/allowed-vat-rates.csv`](config/allowed-vat-rates.csv)).
+2.  **Allowed VAT rate:** the rate must be in the table of allowed rates for that country ([`packs/vat_invoice_eu/reference/allowed-vat-rates.csv`](packs/vat_invoice_eu/reference/allowed-vat-rates.csv)).
 3.  **Math checks** (0.05 tolerance for rounding): net × rate = VAT, net + VAT = total, total − VAT = net.
 
 If any check fails, or if the model's answer cannot be read, the status becomes `FAIL` and the invoice goes to a person by email. Files over 2 MB or that are not PDFs are skipped and only logged. The system flags problems; it does not replace human review.
@@ -174,7 +174,7 @@ Cost per invoice has not been measured yet. The main pay-per-use costs are Textr
 
 ## Deployment
 
-The infrastructure is defined in `sam/template.yaml` and deployed as one stack with AWS SAM.
+The infrastructure is defined in `infra/template.yaml` and deployed as one stack with AWS SAM.
 
 #### Prerequisites
 -   An AWS account and credentials for the AWS CLI
@@ -201,7 +201,7 @@ The infrastructure is defined in `sam/template.yaml` and deployed as one stack w
     sam deploy --config-env dev
     ```
     Bucket names are built from the stack name, account and region. Email alerts and Slack are optional: to turn them on, pass `--parameter-overrides Env=dev Pack=vat_invoice_eu` followed by `AlertEmailFrom=... AlertEmailTo=...` (a verified SES identity) and/or `SlackWebhookParameterName=...` (an SSM SecureString). Repeat `Env` and `Pack`: overrides on the command line replace the ones in `samconfig.toml`.
-4.  **Upload the VAT rates table** to the config bucket at `config/allowed-vat-rates.csv`.
+4.  **Upload the VAT rates table** [`packs/vat_invoice_eu/reference/allowed-vat-rates.csv`](packs/vat_invoice_eu/reference/allowed-vat-rates.csv) to the config bucket at the key `config/allowed-vat-rates.csv`.
 
 ---
 
@@ -233,14 +233,14 @@ The infrastructure is defined in `sam/template.yaml` and deployed as one stack w
 
 **GitHub Actions** runs on every push and pull request:
 -   code checks with **Ruff**;
--   tests with **Pytest**. The current test suite is minimal; real unit tests come with v4.
+-   tests with **Pytest**: the tests run the whole extraction Lambda with every AWS service faked (no AWS account needed) and check its results, the stored record and the request sent to the model.
 
 ---
 
 ## Configuration
 
 The allowed VAT rates per country are in:
-[`config/allowed-vat-rates.csv`](config/allowed-vat-rates.csv)
+[`packs/vat_invoice_eu/reference/allowed-vat-rates.csv`](packs/vat_invoice_eu/reference/allowed-vat-rates.csv)
 
 The Lambda reads this file from S3, so the rates can be changed without changing the code.
 
@@ -256,6 +256,7 @@ Cost and security clean-up, before the v4 work starts:
 -   **Tags** `project`, `env` and `pack` on every billable resource.
 -   **Model and region from configuration;** the Lambda can call only one model, through the EU inference profile.
 -   **Python 3.12** everywhere; CI runs tests as well as linting.
+-   **New code layout, same behaviour:** the engine in `src/engine/` (split into ingestion, extraction, validation, storage and notification), use-case files in `packs/vat_invoice_eu/`, the SAM template in `infra/`. Tests written before the move show the results did not change.
 
 ---
 

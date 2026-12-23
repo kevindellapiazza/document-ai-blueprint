@@ -5,7 +5,7 @@ HTTP pool are replaced by in-memory fakes, so the tests pin down what the
 pipeline does with a given OCR text and a given model answer.
 """
 
-import importlib.util
+import importlib
 import io
 import json
 import sys
@@ -16,8 +16,7 @@ from unittest import mock
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-RATES_CSV = REPO_ROOT / "config" / "allowed-vat-rates.csv"
-LEGACY_APP = REPO_ROOT / "src" / "vcm-textract-lambda" / "app.py"
+RATES_CSV = REPO_ROOT / "packs" / "vat_invoice_eu" / "reference" / "allowed-vat-rates.csv"
 
 ENV = {
     "AWS_REGION": "eu-central-1",
@@ -120,42 +119,55 @@ class Pipeline:
         self.is_valid_pdf = is_valid_pdf
 
 
+def _fresh_engine():
+    """Drop every imported engine module so each test starts from a cold
+    container: settings, AWS clients and caches (rates, Slack URL) are reset."""
+    for name in list(sys.modules):
+        if name == "engine" or name.startswith("engine."):
+            del sys.modules[name]
+    return {
+        "aws": importlib.import_module("engine.aws"),
+        "worker": importlib.import_module("engine.worker"),
+        "store": importlib.import_module("engine.store"),
+        "notify": importlib.import_module("engine.notify"),
+        "rules": importlib.import_module("engine.validate.rules"),
+        "reference": importlib.import_module("engine.validate.reference"),
+        "ingestion": importlib.import_module("engine.ingestion"),
+    }
+
+
 def _load_pipeline(monkeypatch, fakes):
-    """Import a fresh copy of the extraction Lambda and wire in the fakes.
+    """Import a fresh copy of the engine and wire in the fakes."""
+    m = _fresh_engine()
 
-    A fresh import per test also resets the module-level caches
-    (allowed rates, Slack webhook URL).
-    """
-    spec = importlib.util.spec_from_file_location("legacy_extract_app", LEGACY_APP)
-    app = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(app)
+    aws = m["aws"]
+    monkeypatch.setattr(aws, "s3", lambda: fakes.s3)
+    monkeypatch.setattr(aws, "textract", lambda: fakes.textract)
+    monkeypatch.setattr(aws, "bedrock_runtime", lambda: fakes.bedrock)
+    monkeypatch.setattr(aws, "status_table", lambda: fakes.table)
+    monkeypatch.setattr(aws, "ssm", lambda: fakes.ssm)
+    monkeypatch.setattr(m["notify"], "HTTP_POOL", fakes.http)
 
-    monkeypatch.setattr(app, "s3", fakes.s3)
-    monkeypatch.setattr(app, "textract", fakes.textract)
-    monkeypatch.setattr(app, "bedrock", fakes.bedrock)
-    monkeypatch.setattr(app, "table", fakes.table)
-    monkeypatch.setattr(app, "ssm", fakes.ssm)
-    monkeypatch.setattr(app, "HTTP_POOL", fakes.http)
-
-    # app.pq and app.os are the real pyarrow.parquet and os modules: these two
+    store = m["store"]
+    # store.pq and store.os are the real pyarrow.parquet and os modules: these two
     # patches are global for the duration of the test (monkeypatch restores them).
-    monkeypatch.setattr(app.pq, "write_table", fakes.write_table)
-    monkeypatch.setattr(app, "open", fakes.open, raising=False)
-    monkeypatch.setattr(app.os, "remove", fakes.remove)
+    monkeypatch.setattr(store.pq, "write_table", fakes.write_table)
+    monkeypatch.setattr(store, "open", fakes.open, raising=False)
+    monkeypatch.setattr(store.os, "remove", fakes.remove)
 
     fixed_now = mock.Mock()
     fixed_now.isoformat.return_value = FIXED_TIMESTAMP
     fake_datetime = types.SimpleNamespace(
         datetime=types.SimpleNamespace(utcnow=lambda: fixed_now)
     )
-    monkeypatch.setattr(app, "datetime", fake_datetime)
+    monkeypatch.setattr(m["worker"], "datetime", fake_datetime)
 
     return Pipeline(
         fakes=fakes,
-        handler=app.lambda_handler,
-        validate_vat_format=app.validate_vat_format,
-        load_allowed_rates=app.load_allowed_rates,
-        is_valid_pdf=app.is_valid_pdf,
+        handler=m["worker"].lambda_handler,
+        validate_vat_format=m["rules"].validate_vat_format,
+        load_allowed_rates=m["reference"].load_allowed_rates,
+        is_valid_pdf=m["ingestion"].is_valid_pdf,
     )
 
 
@@ -180,8 +192,7 @@ def make_pipeline(aws_env, monkeypatch, fakes):
     def factory():
         return _load_pipeline(monkeypatch, fakes)
 
-    yield factory
-    sys.modules.pop("legacy_extract_app", None)
+    return factory
 
 
 @pytest.fixture
