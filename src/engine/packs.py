@@ -5,9 +5,11 @@ A pack folder holds everything that is specific to one use case:
     packs/<name>/
       pack.yaml        extractor, model alias, prompt and schema files,
                        reference tables, preprocessing steps, rules (in order)
-      schema.json      fields to extract (JSON Schema, structured-output subset)
+      schema.json      fields to extract (JSON Schema, structured-output subset);
+                       the engine adds the request for evidence around it
       prompt.md        instructions for Claude
-      rules.py         checks, registered by name in RULES; optional normalize()
+      rules.py         checks, declared by name in RULES with the fields and
+                       reference tables they use; optional normalize()
       reference/*.csv  reference tables
 
 Packs are found under PACKS_DIR: the repository's packs/ folder locally and in
@@ -29,7 +31,7 @@ from types import ModuleType
 import yaml
 from pydantic import BaseModel
 
-from engine import schema_model
+from engine import evidence, schema_model
 from engine.extract.base import PREPROCESSING_STEPS, ExtractionTask, PreprocessingStep
 from engine.extract.registry import EXTRACTOR_NAMES
 
@@ -45,15 +47,50 @@ class PackError(ValueError):
     """The pack is missing, incomplete or invalid."""
 
 
+RULE_KEYS = {"check", "fields", "reference"}
+
+
+@dataclass(frozen=True)
+class Skip:
+    """Returned by a rule that does not apply to this document."""
+
+    reason: str
+
+
 @dataclass(frozen=True)
 class RuleContext:
-    """What a rule can see besides the fields."""
+    """What a rule can see besides the fields it declared."""
 
-    reference: Mapping[str, list[dict]]  # reference tables by name, rows as dicts
+    reference: Mapping[str, list[dict]]  # the declared reference tables, rows as dicts
     failures: list[str] = field(default_factory=list)  # reasons from earlier rules
 
+    def skip(self, reason: str) -> Skip:
+        return Skip(reason)
 
-Rule = Callable[[dict, RuleContext], list[str]]
+
+@dataclass(frozen=True)
+class Rule:
+    """One check from rules.py, with the fields and reference tables it declares."""
+
+    name: str
+    check: Callable[[dict, RuleContext], "list[str] | Skip"]
+    fields: tuple[str, ...]
+    reference: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class RuleResult:
+    """The outcome of one rule, with its reasons and the data it used."""
+
+    rule: str
+    outcome: str  # "passed", "failed" or "skipped"
+    reasons: tuple[str, ...]  # failed: what is wrong; skipped: why; passed: empty
+    inputs: dict  # {"fields": {name: value}, "reference": [table names]}
+
+
+def failure_reasons(results: list[RuleResult]) -> list[str]:
+    """All reasons of the failed rules, in order (empty = every check passed)."""
+    return [reason for r in results if r.outcome == "failed" for reason in r.reasons]
 
 
 @dataclass(frozen=True)
@@ -63,26 +100,51 @@ class Pack:
     extractor: str
     model_alias: str
     task: ExtractionTask
-    fields_model: type[BaseModel]
-    rules: tuple[tuple[str, Rule], ...]
+    answer_model: type[BaseModel]  # fields + evidence, as sent to the model
+    rules: tuple[Rule, ...]
     reference: Mapping[str, list[dict]]
     preprocessing: tuple[PreprocessingStep, ...] = ()
     normalizer: Callable[[dict], dict] | None = None
     rules_module: ModuleType | None = None  # the pack's rules.py, once loaded
 
-    def validate_fields(self, data) -> dict:
-        """Check a model answer against schema.json. Raises FieldValidationError."""
-        return schema_model.validate(self.fields_model, data)
+    def read_answer(self, data) -> tuple[dict, dict]:
+        """Validate a model answer; return (fields, evidence per field).
+
+        The fields are checked against schema.json and normalized; the evidence
+        carries the same final values. Raises FieldValidationError."""
+        answer = schema_model.validate(self.answer_model, data)
+        fields = self.normalize(answer["fields"])
+        return fields, evidence.build(fields, answer["evidence"])
 
     def normalize(self, fields: dict) -> dict:
         return self.normalizer(fields) if self.normalizer else fields
 
-    def run_rules(self, fields: dict) -> list[str]:
-        """Run the rules in order; return all failure reasons (empty = passed)."""
-        ctx = RuleContext(reference=self.reference)
-        for _, rule in self.rules:
-            ctx.failures.extend(rule(fields, ctx))
-        return list(ctx.failures)
+    def run_rules(self, fields: dict) -> list[RuleResult]:
+        """Run the rules in the order of pack.yaml, one result per rule.
+
+        Each rule sees only the fields and reference tables it declared, so the
+        inputs in its result are exactly the data it used."""
+        results: list[RuleResult] = []
+        for rule in self.rules:
+            used = {name: fields.get(name) for name in rule.fields}
+            ctx = RuleContext(
+                reference={t: self.reference[t] for t in rule.reference},
+                failures=failure_reasons(results),
+            )
+            results.append(self._result(rule, rule.check(used, ctx), used))
+        return results
+
+    def _result(self, rule: Rule, returned, used: dict) -> RuleResult:
+        inputs = {"fields": used, "reference": list(rule.reference)}
+        if isinstance(returned, Skip):
+            return RuleResult(rule.name, "skipped", (returned.reason,), inputs)
+        if not isinstance(returned, list) or not all(isinstance(r, str) for r in returned):
+            raise PackError(
+                f"pack {self.name!r}: rule {rule.name!r} must return a list of reasons "
+                f"or ctx.skip(reason), got {type(returned).__name__}"
+            )
+        outcome = "failed" if returned else "passed"
+        return RuleResult(rule.name, outcome, tuple(returned), inputs)
 
 
 def packs_dir() -> Path:
@@ -102,12 +164,14 @@ def load_pack(name: str, root: Path | None = None) -> Pack:
     manifest = _read_manifest(path / "pack.yaml", fail)
     _check_manifest(manifest, name, fail)
     schema_path = pack_file(manifest.get("schema", "schema.json"), "schema")
-    schema, fields_model = _load_schema(schema_path, fail)
+    schema, answer_model = _load_schema(schema_path, fail)
     prompt_path = pack_file(manifest.get("prompt", "prompt.md"), "prompt")
     instructions = _load_instructions(prompt_path, fail)
     reference = _load_reference(manifest.get("reference") or {}, pack_file, fail)
     preprocessing = _preprocessing_steps(manifest.get("preprocessing") or [], fail)
-    rules, normalizer, module = _load_rules(name, path, manifest["rules"], fail)
+    rules, normalizer, module = _load_rules(
+        name, path, manifest["rules"], set(schema["properties"]), set(reference), fail
+    )
 
     return Pack(
         name=name,
@@ -116,11 +180,11 @@ def load_pack(name: str, root: Path | None = None) -> Pack:
         model_alias=manifest["model_alias"],
         task=ExtractionTask(
             system=manifest["system_prompt"].strip(),
-            instructions=instructions,
-            schema=schema,
+            instructions=f"{instructions.rstrip()}\n\n{evidence.INSTRUCTION}",
+            schema=evidence.request_schema(schema),
             model_alias=manifest["model_alias"],
         ),
-        fields_model=fields_model,
+        answer_model=answer_model,
         rules=rules,
         reference=reference,
         preprocessing=preprocessing,
@@ -178,16 +242,20 @@ def _pack_file(path: Path, relative, what, fail) -> Path:
 
 
 def _load_schema(schema_path: Path, fail) -> tuple[dict, type[BaseModel]]:
-    """The structured-output format, and the Pydantic model built from it."""
+    """The pack's fields schema, and the Pydantic model for the whole answer
+    (fields + evidence) built from it."""
     try:
         schema = json.loads(schema_path.read_text(encoding="utf-8"))
     except json.JSONDecodeError as e:
         fail(f"{schema_path.name} is not valid JSON: {e}")
     try:
-        fields_model = schema_model.build_model(schema)
+        schema_model.build_model(schema)  # errors name paths inside schema.json
+        # The engine adds evidence without alternative types or optional
+        # properties, so the limits can be checked on schema.json alone.
+        schema_model.check_limits(schema)
     except schema_model.SchemaError as e:
         fail(str(e))
-    return schema, fields_model
+    return schema, schema_model.build_model(evidence.request_schema(schema), name="Answer")
 
 
 def _load_instructions(prompt_path: Path, fail) -> str:
@@ -197,20 +265,47 @@ def _load_instructions(prompt_path: Path, fail) -> str:
     return instructions
 
 
-def _load_rules(name: str, path: Path, rule_names, fail):
-    """Rules: Python code from the pack folder, registered by name in RULES."""
+def _load_rules(name: str, path: Path, rule_names, field_names, table_names, fail):
+    """Rules: Python code from the pack folder, declared by name in RULES."""
     if not isinstance(rule_names, list) or not all(isinstance(r, str) for r in rule_names):
         fail("rules must be a list of rule names")
     module = _load_rules_module(name, path / "rules.py", fail) if rule_names else None
     registry = getattr(module, "RULES", None) if module else {}
     if module is not None and not isinstance(registry, dict):
-        fail("rules.py must define RULES, a dict of rule name -> function")
+        fail("rules.py must define RULES, a dict of rule name -> declaration")
     unknown_rules = [r for r in rule_names if r not in registry]
     if unknown_rules:
         fail(f"rules {unknown_rules} are listed in pack.yaml but not defined in RULES")
     normalizer = getattr(module, "normalize", None) if module else None
-    rules = tuple((r, registry[r]) for r in rule_names)
+    rules = tuple(
+        _rule(r, registry[r], field_names, table_names, fail) for r in rule_names
+    )
     return rules, normalizer, module
+
+
+def _rule(rule_name: str, entry, field_names, table_names, fail) -> Rule:
+    """Check one RULES entry: {"check": function, "fields": [...], "reference": [...]}."""
+    what = f"rule {rule_name!r} in rules.py"
+    if not isinstance(entry, dict) or not callable(entry.get("check")):
+        fail(f'{what}: expected {{"check": <function>, "fields": [...], "reference": [...]}}')
+    unknown = set(entry) - RULE_KEYS
+    if unknown:
+        fail(f"{what}: unknown keys {sorted(unknown)}")
+    fields = _names(entry.get("fields"), f"{what}: fields", fail)
+    reference = _names(entry.get("reference", []), f"{what}: reference", fail)
+    missing_fields = [f for f in fields if f not in field_names]
+    if missing_fields:
+        fail(f"{what}: fields {missing_fields} are not in schema.json")
+    missing_tables = [t for t in reference if t not in table_names]
+    if missing_tables:
+        fail(f"{what}: reference tables {missing_tables} are not in pack.yaml")
+    return Rule(rule_name, entry["check"], fields, reference)
+
+
+def _names(value, what: str, fail) -> tuple[str, ...]:
+    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+        fail(f"{what} must be a list of names")
+    return tuple(value)
 
 
 def _load_reference(entries, pack_file, fail) -> dict[str, list[dict]]:

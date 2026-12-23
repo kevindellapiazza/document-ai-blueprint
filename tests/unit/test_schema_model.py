@@ -137,3 +137,33 @@ def test_error_path_points_at_the_nested_field():
                                                                    "minimum": 0}})}})
     with pytest.raises(sm.SchemaError, match=r"\$\.lines\.items\.qty"):
         sm.build_model(schema)
+
+
+def test_limits_count_alternative_types_and_optional_properties_in_nested_objects():
+    line = {
+        "type": "object",
+        "properties": {"amount": nullable("number"), "note": {"type": "string"}},
+        "required": ["amount"],
+        "additionalProperties": False,
+    }
+    schema = obj(
+        {f"f{i}": nullable("string") for i in range(15)}
+        | {"lines": {"type": "array", "items": line}},
+        required=[f"f{i}" for i in range(15)] + ["lines"],
+    )
+    sm.check_limits(schema)  # 16 alternative types, 1 optional: at the limit
+
+    schema["properties"]["f15"] = nullable("string")
+    schema["required"].append("f15")
+    with pytest.raises(sm.SchemaError, match=r"has 17 values with alternative types") as err:
+        sm.check_limits(schema)
+    assert "$.lines[].amount" in str(err.value)
+
+
+def test_limits_reject_more_than_24_optional_properties():
+    schema = obj({f"f{i}": {"type": "string"} for i in range(25)}, required=[])
+    with pytest.raises(sm.SchemaError, match=r"has 25 optional properties") as err:
+        sm.check_limits(schema)
+    assert "$.f0" in str(err.value) and "$.f24" in str(err.value)
+    del schema["properties"]["f24"]
+    sm.check_limits(schema)

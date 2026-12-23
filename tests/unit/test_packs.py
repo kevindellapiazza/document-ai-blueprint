@@ -44,7 +44,7 @@ def test_vat_invoice_eu_loads_with_its_choices(packs):
     assert pack.extractor == "claude_pdf"
     assert pack.model_alias == "haiku"
     assert pack.preprocessing == ()
-    assert [name for name, _ in pack.rules] == [
+    assert [rule.name for rule in pack.rules] == [
         "vat_id_format", "vat_rate_allowed", "math_consistency",
     ]
     assert pack.task.model_alias == "haiku"
@@ -53,8 +53,15 @@ def test_vat_invoice_eu_loads_with_its_choices(packs):
         "You output only raw JSON blocks based on the examples provided."
     )
     assert "Tax 8.1%: 16.20" in pack.task.instructions
-    assert pack.task.schema == json.loads(
+    assert pack.task.instructions.endswith("</evidence>\n")
+    fields_schema = json.loads(
         (PACKS_DIR / "vat_invoice_eu" / "schema.json").read_text(encoding="utf-8")
+    )
+    # The pack's schema is sent unchanged under "fields", with evidence around it.
+    assert pack.task.schema["properties"]["fields"] == fields_schema
+    assert pack.task.schema["required"] == ["fields", "evidence"]
+    assert pack.task.schema["properties"]["evidence"]["required"] == list(
+        fields_schema["properties"]
     )
     assert {"country": "CH", "rate": "0.081"} in pack.reference["allowed_vat_rates"]
 
@@ -100,7 +107,65 @@ VALID = {
 )
 def test_vat_rules_give_the_v3_reasons(packs, overrides, reasons):
     pack = packs.load_pack("vat_invoice_eu", PACKS_DIR)
-    assert pack.run_rules({**VALID, **overrides}) == reasons
+    assert packs.failure_reasons(pack.run_rules({**VALID, **overrides})) == reasons
+
+
+def test_each_rule_gives_a_result_with_outcome_reasons_and_inputs(packs):
+    pack = packs.load_pack("vat_invoice_eu", PACKS_DIR)
+    results = pack.run_rules({**VALID, "vat_rate": 0.19})
+    assert results == [
+        packs.RuleResult(
+            "vat_id_format", "passed", (),
+            {"fields": {"supplier_vat_id": "IT01234567890", "country": "IT"},
+             "reference": []},
+        ),
+        packs.RuleResult(
+            "vat_rate_allowed", "failed", ("Invalid VAT rate 0.19 for country IT",),
+            {"fields": {"country": "IT", "vat_rate": 0.19},
+             "reference": ["allowed_vat_rates"]},
+        ),
+        packs.RuleResult(
+            "math_consistency", "skipped", ("an earlier check failed",),
+            {"fields": {"net_total": 100.0, "vat_rate": 0.19, "vat_amount": 22.0,
+                        "total_amount": 122.0},
+             "reference": []},
+        ),
+    ]
+
+
+def test_math_is_skipped_with_a_reason_when_a_number_is_missing(packs):
+    pack = packs.load_pack("vat_invoice_eu", PACKS_DIR)
+    math = pack.run_rules({**VALID, "total_amount": None})[-1]
+    assert (math.outcome, math.reasons) == (
+        "skipped", ("net, VAT rate, VAT or total is missing",)
+    )
+
+
+def test_a_rule_sees_only_what_it_declared(packs, pack_copy):
+    rules_path = pack_copy / "vat_invoice_eu" / "rules.py"
+    rules_path.write_text(
+        rules_path.read_text(encoding="utf-8")
+        + "\n\ndef peek(fields, ctx):\n"
+        "    return [f'{sorted(fields)} {sorted(ctx.reference)}']\n\n"
+        "RULES['peek'] = {'check': peek, 'fields': ['currency']}\n",
+        encoding="utf-8",
+    )
+    edit_manifest(pack_copy, rules=["peek"])
+    pack = packs.load_pack("vat_invoice_eu", pack_copy)
+    assert pack.run_rules(VALID)[0].reasons == ("['currency'] []",)
+
+
+def test_a_rule_with_a_wrong_return_value_is_reported(packs, pack_copy):
+    rules_path = pack_copy / "vat_invoice_eu" / "rules.py"
+    rules_path.write_text(
+        rules_path.read_text(encoding="utf-8")
+        + "\n\nRULES['bad'] = {'check': lambda fields, ctx: 'oops', 'fields': []}\n",
+        encoding="utf-8",
+    )
+    edit_manifest(pack_copy, rules=["bad"])
+    pack = packs.load_pack("vat_invoice_eu", pack_copy)
+    with pytest.raises(packs.PackError, match="rule 'bad' must return a list of reasons"):
+        pack.run_rules(VALID)
 
 
 def test_normalize_maps_che_to_ch_without_changing_the_input(packs):
@@ -111,11 +176,57 @@ def test_normalize_maps_che_to_ch_without_changing_the_input(packs):
     assert pack.normalize(VALID) == VALID
 
 
-def test_validate_fields_uses_the_pack_schema(packs):
+def evidence_for(fields, page=1):
+    return {name: {"page": page, "quote": f"{name} quote"} for name in fields}
+
+
+def test_read_answer_validates_fields_with_the_pack_schema(packs):
     pack = packs.load_pack("vat_invoice_eu", PACKS_DIR)
-    assert pack.validate_fields({**VALID, "vat_amount": 22}) == {**VALID, "vat_amount": 22.0}
+    answer = {"fields": {**VALID, "vat_amount": 22}, "evidence": evidence_for(VALID)}
+    fields, _ = pack.read_answer(answer)
+    assert fields == {**VALID, "vat_amount": 22.0}
     with pytest.raises(ValueError, match="vat_rate"):
-        pack.validate_fields({**VALID, "vat_rate": "0.22"})
+        pack.read_answer({"fields": {**VALID, "vat_rate": "0.22"},
+                          "evidence": evidence_for(VALID)})
+
+
+def test_read_answer_gives_evidence_with_the_final_values(packs):
+    pack = packs.load_pack("vat_invoice_eu", PACKS_DIR)
+    evidence = evidence_for(VALID)
+    evidence["country"] = {"page": 2, "quote": "CHE-999.888.777 MWST"}
+    evidence["currency"] = {"page": 0, "quote": ""}  # not in the document
+    evidence["vat_rate"] = {"page": -1, "quote": "22%"}
+    fields, result = pack.read_answer(
+        {"fields": {**VALID, "country": "CHE"}, "evidence": evidence}
+    )
+    assert result["country"] == {"value": "CH", "page": 2, "quote": "CHE-999.888.777 MWST"}
+    assert result["currency"] == {"value": "EUR", "page": None, "quote": None}
+    assert result["vat_rate"] == {"value": 0.22, "page": None, "quote": "22%"}
+    assert set(result) == set(fields)
+
+
+def test_long_quotes_are_cut(packs):
+    pack = packs.load_pack("vat_invoice_eu", PACKS_DIR)
+    evidence = evidence_for(VALID)
+    evidence["currency"] = {"page": 1, "quote": "x" * 500}
+    _, result = pack.read_answer({"fields": VALID, "evidence": evidence})
+    assert result["currency"]["quote"] == "x" * 200
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        VALID,  # fields without the evidence wrapper
+        {"fields": VALID},
+        {"fields": VALID, "evidence": {"country": {"page": 1, "quote": "IT"}}},
+        {"fields": VALID, "evidence": evidence_for(VALID, page="1")},
+        {"fields": VALID, "evidence": evidence_for(VALID, page=None)},  # 0 means "not found"
+    ],
+)
+def test_answer_without_valid_evidence_is_rejected(packs, answer):
+    pack = packs.load_pack("vat_invoice_eu", PACKS_DIR)
+    with pytest.raises(ValueError, match="answer does not match the schema"):
+        pack.read_answer(answer)
 
 
 # --- broken packs: clear message at load time -----------------------------------------
@@ -164,6 +275,59 @@ def test_invalid_json_schema_file_is_rejected(packs, pack_copy):
 def test_invalid_yaml_is_rejected(packs, pack_copy):
     (pack_copy / "vat_invoice_eu" / "pack.yaml").write_text("name: [unclosed", encoding="utf-8")
     with pytest.raises(packs.PackError, match="pack.yaml is not valid YAML"):
+        packs.load_pack("vat_invoice_eu", pack_copy)
+
+
+def replace_in_rules(root, old, new):
+    path = root / "vat_invoice_eu" / "rules.py"
+    text = path.read_text(encoding="utf-8")
+    assert old in text
+    path.write_text(text.replace(old, new), encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "old, new, message",
+    [
+        ('"reference": ["allowed_vat_rates"]', '"reference": ["rates"]',
+         "rule 'vat_rate_allowed' in rules.py: reference tables ['rates'] are not in pack.yaml"),
+        ('"fields": ["country", "vat_rate"]', '"fields": ["country", "rate"]',
+         "rule 'vat_rate_allowed' in rules.py: fields ['rate'] are not in schema.json"),
+        ('"fields": ["country", "vat_rate"],', '',
+         "rule 'vat_rate_allowed' in rules.py: fields must be a list of names"),
+        ('"check": vat_id_format,', '"check": vat_id_format, "doc": "x",',
+         "rule 'vat_id_format' in rules.py: unknown keys ['doc']"),
+        ('"vat_id_format": {', '"vat_id_format": vat_id_format, "old": {',
+         "rule 'vat_id_format' in rules.py: expected"),
+    ],
+)
+def test_broken_rule_declaration_is_rejected(packs, pack_copy, old, new, message):
+    replace_in_rules(pack_copy, old, new)
+    with pytest.raises(packs.PackError) as err:
+        packs.load_pack("vat_invoice_eu", pack_copy)
+    assert message in str(err.value)
+
+
+def test_schema_above_the_structured_output_limits_is_rejected_at_load(packs, pack_copy):
+    schema_path = pack_copy / "vat_invoice_eu" / "schema.json"
+    schema = json.loads(schema_path.read_text(encoding="utf-8"))
+    for i in range(10):
+        schema["properties"][f"extra_{i}"] = {"anyOf": [{"type": "string"}, {"type": "null"}]}
+    schema_path.write_text(json.dumps(schema), encoding="utf-8")
+    with pytest.raises(packs.PackError) as err:
+        packs.load_pack("vat_invoice_eu", pack_copy)
+    message = str(err.value)
+    assert "pack 'vat_invoice_eu': schema.json has 17 values with alternative types" in message
+    assert "$.supplier_vat_id" in message and "$.extra_9" in message
+
+
+def test_shipped_schema_with_evidence_has_no_extra_alternative_types(packs):
+    pack = packs.load_pack("vat_invoice_eu", PACKS_DIR)
+    assert json.dumps(pack.task.schema).count('"anyOf"') == 7  # the pack's nullable fields
+
+
+def test_reference_table_dropped_from_the_manifest_is_rejected_at_load(packs, pack_copy):
+    edit_manifest(pack_copy, reference=None)
+    with pytest.raises(packs.PackError, match=r"reference tables \['allowed_vat_rates'\]"):
         packs.load_pack("vat_invoice_eu", pack_copy)
 
 

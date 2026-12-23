@@ -38,6 +38,12 @@ ENV = {
 FIXED_TIMESTAMP = "2026-01-02T03:04:05.000006"
 
 
+def answer_json(fields: dict) -> str:
+    """A model answer in the shape the engine asks for: fields plus evidence."""
+    evidence = {name: {"page": 1, "quote": f"{name} on the invoice"} for name in fields}
+    return json.dumps({"fields": fields, "evidence": evidence})
+
+
 class FakeAws:
     """In-memory stand-ins for the AWS clients the pipeline uses.
 

@@ -21,7 +21,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import ENV, FIXED_TIMESTAMP
+from conftest import ENV, FIXED_TIMESTAMP, answer_json
 
 GOLDEN_DIR = Path(__file__).resolve().parents[1] / "golden"
 TWO_MB = 2 * 1024 * 1024
@@ -50,7 +50,7 @@ def s3_event(key="raw/INV-1001.pdf", size=50_000, bucket="test-invoice-bucket"):
 def model_answer(**overrides):
     data = dict(VALID_IT)
     data.update(overrides)
-    return json.dumps(data)
+    return answer_json(data)
 
 
 def stored_item(fakes):
@@ -155,6 +155,8 @@ def test_bedrock_request_matches_golden(pipeline):
 
     Changed on purpose with the LLM gateway: the call now uses the "haiku" alias
     (Claude Haiku 5.5, effort "low", no temperature) and structured outputs.
+    Changed again when evidence was added: the schema wraps the pack's fields
+    with a page and a quote per field, and the prompt asks for them.
     """
     fakes = pipeline.fakes
     fakes.model_text = model_answer()

@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import FIXED_TIMESTAMP, PACKS_DIR
+from conftest import FIXED_TIMESTAMP, PACKS_DIR, answer_json
 
 GOLDEN_DIR = Path(__file__).resolve().parents[1] / "golden"
 HAIKU_PROFILE_ID = "eu.anthropic.claude-haiku-5-5"
@@ -80,7 +80,7 @@ def pipeline(make_pipeline, monkeypatch):
 
 def test_valid_invoice_passes_with_empty_ocr_text(pipeline):
     fakes = pipeline.fakes
-    fakes.model_text = json.dumps(VALID_IT)
+    fakes.model_text = answer_json(VALID_IT)
 
     response = pipeline.handler(s3_event(), None)
 
@@ -92,9 +92,13 @@ def test_valid_invoice_passes_with_empty_ocr_text(pipeline):
 
 
 def test_bedrock_request_matches_golden(pipeline):
-    """The PDF goes first as a base64 document block, then the instructions."""
+    """The PDF goes first as a base64 document block, then the instructions.
+
+    Changed on purpose when evidence was added: the schema wraps the pack's
+    fields with a page and a quote per field, and the prompt asks for them.
+    """
     fakes = pipeline.fakes
-    fakes.model_text = json.dumps(VALID_IT)
+    fakes.model_text = answer_json(VALID_IT)
 
     pipeline.handler(s3_event(), None)
 
@@ -111,7 +115,7 @@ def test_bedrock_request_matches_golden(pipeline):
 
 def test_rule_failure_is_stored_as_on_the_textract_path(pipeline):
     fakes = pipeline.fakes
-    fakes.model_text = json.dumps({**VALID_IT, "vat_rate": 0.19})
+    fakes.model_text = answer_json({**VALID_IT, "vat_rate": 0.19})
 
     pipeline.handler(s3_event(), None)
 

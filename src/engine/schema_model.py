@@ -14,6 +14,12 @@ Supported:
 - a nullable value: "anyOf": [<one supported schema>, {"type": "null"}]
 - "description" anywhere (documentation for the model; not checked)
 
+Bedrock structured outputs also limit, per request, how many values may have
+alternative types (anyOf, such as "string or null": at most 16) and how many
+properties may be optional (not in "required": at most 24). check_limits()
+rejects a schema above either limit when the pack loads. Nested objects add to
+an internal limit too, so a schema can still be refused below these numbers.
+
 Validation is strict: a number written as text ("0.22") or a boolean in a number
 field is rejected, never converted. An integer is accepted in a "number" field.
 """
@@ -34,6 +40,10 @@ _ALLOWED_KEYS = {
     "null": {"type", "description"},
 }
 _STRICT = ConfigDict(strict=True, extra="forbid")
+
+# Per-request limits of Bedrock structured outputs (Claude models up to 5.5).
+MAX_UNION_PARAMETERS = 16
+MAX_OPTIONAL_PARAMETERS = 24
 
 
 class SchemaError(ValueError):
@@ -153,6 +163,43 @@ def build_model(node: dict, path: str = "$", name: str = "Fields") -> type[BaseM
         else:
             fields[f"f{i}"] = (annotation | None, Field(default=None, alias=key))
     return create_model(name, __config__=_STRICT, **fields)
+
+
+def check_limits(schema: dict) -> None:
+    """Reject a schema above the structured-output limits, naming the fields.
+
+    Call it on a schema that build_model() accepted."""
+    unions: list[str] = []
+    optional: list[str] = []
+    _collect(schema, "$", unions, optional)
+    if len(unions) > MAX_UNION_PARAMETERS:
+        raise SchemaError(
+            f"schema.json has {len(unions)} values with alternative types (anyOf), "
+            f"more than the {MAX_UNION_PARAMETERS} that structured outputs accept "
+            f"in one request: {', '.join(unions)}"
+        )
+    if len(optional) > MAX_OPTIONAL_PARAMETERS:
+        raise SchemaError(
+            f"schema.json has {len(optional)} optional properties (not in \"required\"), "
+            f"more than the {MAX_OPTIONAL_PARAMETERS} that structured outputs accept "
+            f"in one request: {', '.join(optional)}"
+        )
+
+
+def _collect(node: dict, path: str, unions: list[str], optional: list[str]) -> None:
+    """Add the paths of anyOf values and optional properties under `node`."""
+    if "anyOf" in node:
+        unions.append(path)
+        for option in node["anyOf"]:
+            _collect(option, path, unions, optional)
+    elif node.get("type") == "object":
+        required = node.get("required", [])
+        for key, child in node["properties"].items():
+            if key not in required:
+                optional.append(f"{path}.{key}")
+            _collect(child, f"{path}.{key}", unions, optional)
+    elif node.get("type") == "array":
+        _collect(node["items"], f"{path}[]", unions, optional)
 
 
 def validate(model: type[BaseModel], data: Any) -> dict:

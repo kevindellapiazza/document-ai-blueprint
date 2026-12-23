@@ -16,7 +16,7 @@
         },
         {
           "type": "text",
-          "text": "<examples>\n    <example>\n        <input>Fattura n. 123 - Rossi SRL - IT01234567890 - 100.00 EUR -\n        IVA 22%: 22.00 - Totale: 122.00</input>\n        <output>\n        {\"supplier_vat_id\": \"IT01234567890\", \"vat_rate\": 0.22, \"vat_amount\": 22.0,\n        \"net_total\": 100.0, \"total_amount\": 122.0, \"currency\": \"\u20ac\", \"country\": \"IT\"}\n        </output>\n    </example>\n    <example>\n        <input>CHE-999.888.777 MWST - Subtotal: 200.00 CHF -\n        Tax 8.1%: 16.20 - Total: 216.20</input>\n        <output>\n        {\"supplier_vat_id\": \"CHE999888777\", \"vat_rate\": 0.081, \"vat_amount\": 16.2,\n        \"net_total\": 200.0, \"total_amount\": 216.2, \"currency\": \"CHF\", \"country\": \"CH\"}\n        </output>\n    </example>\n</examples>\n\n<instructions>\nExtract these fields from the invoice into JSON:\n1. supplier_vat_id (no spaces or dots)\n2. vat_rate (decimal, e.g. 0.22)\n3. vat_amount (numeric)\n4. net_total (numeric)\n5. total_amount (numeric)\n6. currency (symbol or code)\n7. country (ISO 2-letter)\nRULE: If VAT ID starts with \"CHE\", country MUST be \"CH\".\nUse null for a field that is not on the invoice.\n</instructions>\n"
+          "text": "<examples>\n    <example>\n        <input>Fattura n. 123 - Rossi SRL - IT01234567890 - 100.00 EUR -\n        IVA 22%: 22.00 - Totale: 122.00</input>\n        <output>\n        {\"supplier_vat_id\": \"IT01234567890\", \"vat_rate\": 0.22, \"vat_amount\": 22.0,\n        \"net_total\": 100.0, \"total_amount\": 122.0, \"currency\": \"\u20ac\", \"country\": \"IT\"}\n        </output>\n    </example>\n    <example>\n        <input>CHE-999.888.777 MWST - Subtotal: 200.00 CHF -\n        Tax 8.1%: 16.20 - Total: 216.20</input>\n        <output>\n        {\"supplier_vat_id\": \"CHE999888777\", \"vat_rate\": 0.081, \"vat_amount\": 16.2,\n        \"net_total\": 200.0, \"total_amount\": 216.2, \"currency\": \"CHF\", \"country\": \"CH\"}\n        </output>\n    </example>\n</examples>\n\n<instructions>\nExtract these fields from the invoice into JSON:\n1. supplier_vat_id (no spaces or dots)\n2. vat_rate (decimal, e.g. 0.22)\n3. vat_amount (numeric)\n4. net_total (numeric)\n5. total_amount (numeric)\n6. currency (symbol or code)\n7. country (ISO 2-letter)\nRULE: If VAT ID starts with \"CHE\", country MUST be \"CH\".\nUse null for a field that is not on the invoice.\n</instructions>\n\n<evidence>\nPut the extracted values in \"fields\". For every field, also fill \"evidence\": the\npage where the value appears (1 is the first page) and a short quote, at most 100\ncharacters, copied exactly from the document. When the field is not in the\ndocument, use 0 for the page and an empty string for the quote.\n</evidence>\n"
         }
       ]
     }
@@ -27,85 +27,222 @@
       "schema": {
         "type": "object",
         "properties": {
-          "supplier_vat_id": {
-            "anyOf": [
-              {
-                "type": "string"
+          "fields": {
+            "type": "object",
+            "properties": {
+              "supplier_vat_id": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               },
-              {
-                "type": "null"
+              "vat_rate": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "vat_amount": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "net_total": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "total_amount": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "currency": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "country": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               }
-            ]
+            },
+            "required": [
+              "supplier_vat_id",
+              "vat_rate",
+              "vat_amount",
+              "net_total",
+              "total_amount",
+              "currency",
+              "country"
+            ],
+            "additionalProperties": false
           },
-          "vat_rate": {
-            "anyOf": [
-              {
-                "type": "number"
+          "evidence": {
+            "type": "object",
+            "properties": {
+              "supplier_vat_id": {
+                "type": "object",
+                "properties": {
+                  "page": {
+                    "type": "integer"
+                  },
+                  "quote": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "page",
+                  "quote"
+                ],
+                "additionalProperties": false
               },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "vat_amount": {
-            "anyOf": [
-              {
-                "type": "number"
+              "vat_rate": {
+                "type": "object",
+                "properties": {
+                  "page": {
+                    "type": "integer"
+                  },
+                  "quote": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "page",
+                  "quote"
+                ],
+                "additionalProperties": false
               },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "net_total": {
-            "anyOf": [
-              {
-                "type": "number"
+              "vat_amount": {
+                "type": "object",
+                "properties": {
+                  "page": {
+                    "type": "integer"
+                  },
+                  "quote": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "page",
+                  "quote"
+                ],
+                "additionalProperties": false
               },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "total_amount": {
-            "anyOf": [
-              {
-                "type": "number"
+              "net_total": {
+                "type": "object",
+                "properties": {
+                  "page": {
+                    "type": "integer"
+                  },
+                  "quote": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "page",
+                  "quote"
+                ],
+                "additionalProperties": false
               },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "currency": {
-            "anyOf": [
-              {
-                "type": "string"
+              "total_amount": {
+                "type": "object",
+                "properties": {
+                  "page": {
+                    "type": "integer"
+                  },
+                  "quote": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "page",
+                  "quote"
+                ],
+                "additionalProperties": false
               },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "country": {
-            "anyOf": [
-              {
-                "type": "string"
+              "currency": {
+                "type": "object",
+                "properties": {
+                  "page": {
+                    "type": "integer"
+                  },
+                  "quote": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "page",
+                  "quote"
+                ],
+                "additionalProperties": false
               },
-              {
-                "type": "null"
+              "country": {
+                "type": "object",
+                "properties": {
+                  "page": {
+                    "type": "integer"
+                  },
+                  "quote": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "page",
+                  "quote"
+                ],
+                "additionalProperties": false
               }
-            ]
+            },
+            "required": [
+              "supplier_vat_id",
+              "vat_rate",
+              "vat_amount",
+              "net_total",
+              "total_amount",
+              "currency",
+              "country"
+            ],
+            "additionalProperties": false
           }
         },
         "required": [
-          "supplier_vat_id",
-          "vat_rate",
-          "vat_amount",
-          "net_total",
-          "total_amount",
-          "currency",
-          "country"
+          "fields",
+          "evidence"
         ],
         "additionalProperties": false
       }

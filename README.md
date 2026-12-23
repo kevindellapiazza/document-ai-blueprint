@@ -264,6 +264,9 @@ First v4 engine parts (tested with faked AWS services; not yet deployed or measu
 -   **Default model Claude Haiku 5.5** (EU inference profile); Claude Haiku 4.5 stays available as an alias for comparison.
 -   **Extraction Lambda timeout raised to 240 seconds,** to cover the model call retries.
 -   **Use-case packs:** the prompt, the fields to extract, the checks and the VAT rates table moved from the engine into `packs/vat_invoice_eu/`. The pack is checked when it loads (unknown extractor, missing file, unsupported schema construct), and every model answer is validated against the pack schema before the checks run. Small fixes on the way: dashes in VAT IDs are ignored by the format check (for Swiss IDs such as `CHE-123.456.789`), the Swiss example in the prompt uses today's 8.1% rate, and `.PDF` is removed from the invoice ID in any letter case.
+-   **Explainable checks:** each check declares the fields and reference tables it uses, and the pack is rejected at load if a name does not exist. Every check gives a result with its outcome (passed, failed or skipped), the reasons and the data it used. The stored reason text and the order of the checks did not change.
+-   **Evidence for every field:** the model returns, next to each value, the page and a short quote from the document, so a person can check a value without searching the PDF. The engine adds this request around the pack schema; pack authors do not write it. The stored record does not include checks and evidence yet; it will change in one step, when the automatic decision and the cost per document are added.
+-   **Schema limits checked at load:** a pack whose schema has more values with alternative types or optional fields than structured outputs accept in one request (16 and 24) is rejected with the list of fields. Guide for pack authors: [`packs/README.md`](packs/README.md).
 
 ---
 

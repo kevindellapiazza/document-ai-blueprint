@@ -1,8 +1,10 @@
 """Checks for EU VAT invoices, registered by name.
 
-The engine runs the rules listed in pack.yaml, in that order. Each rule takes
-the extracted fields and a context (reference tables, failures so far) and
-returns a list of failure reasons; an empty list means the check passed.
+The engine runs the rules listed in pack.yaml, in that order. RULES declares,
+for each rule, the function, the fields it reads and the reference tables it
+uses; the engine checks these names when the pack loads and gives each rule
+only what it declared. A rule returns a list of failure reasons (empty = the
+check passed), or ctx.skip(reason) when it does not apply to the document.
 
 This file is loaded by the engine from the pack folder; it imports nothing
 from the engine.
@@ -72,13 +74,15 @@ def vat_rate_allowed(fields, ctx) -> list[str]:
     return []
 
 
-def math_consistency(fields, ctx) -> list[str]:
-    """Net, VAT and total must add up. Runs only when the earlier checks passed
+def math_consistency(fields, ctx):
+    """Net, VAT and total must add up. Skipped unless the earlier checks passed
     and all four numbers are present."""
     net, rate = fields.get("net_total"), fields.get("vat_rate")
     vat, total = fields.get("vat_amount"), fields.get("total_amount")
-    if ctx.failures or any(v is None for v in (net, rate, vat, total)):
-        return []
+    if ctx.failures:
+        return ctx.skip("an earlier check failed")
+    if any(v is None for v in (net, rate, vat, total)):
+        return ctx.skip("net, VAT rate, VAT or total is missing")
 
     reasons = []
     expected_vat = round(net * rate, 2)
@@ -95,7 +99,17 @@ def math_consistency(fields, ctx) -> list[str]:
 
 
 RULES = {
-    "vat_id_format": vat_id_format,
-    "vat_rate_allowed": vat_rate_allowed,
-    "math_consistency": math_consistency,
+    "vat_id_format": {
+        "check": vat_id_format,
+        "fields": ["supplier_vat_id", "country"],
+    },
+    "vat_rate_allowed": {
+        "check": vat_rate_allowed,
+        "fields": ["country", "vat_rate"],
+        "reference": ["allowed_vat_rates"],
+    },
+    "math_consistency": {
+        "check": math_consistency,
+        "fields": ["net_total", "vat_rate", "vat_amount", "total_amount"],
+    },
 }

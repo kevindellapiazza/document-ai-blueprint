@@ -5,8 +5,9 @@ Runs the pipeline for one uploaded document, driven by the configured pack
 (PACK, loaded from PACKS_DIR):
 1. Input checks: size limit and PDF signature.
 2. Extraction: the pack's extractor returns the fields through the LLM gateway;
-   the answer is validated against the pack's schema.json.
-3. Checks: the pack's named rules, in the order of pack.yaml.
+   the answer is validated against the pack's schema.json and carries evidence
+   (page and short quote) for every field.
+3. Checks: the pack's named rules, in the order of pack.yaml, one result each.
 4. Storage: DynamoDB, Parquet on S3, optional Slack message.
 
 The stored record still has the invoice fields of v3; it becomes generic when
@@ -26,7 +27,7 @@ from engine.extract.base import ExtractionError, SourceDocument, preprocess
 from engine.extract.registry import get_extractor
 from engine.ingestion import MAX_FILE_SIZE_BYTES, is_valid_pdf
 from engine.llm_gateway import LlmGateway
-from engine.packs import load_pack
+from engine.packs import failure_reasons, load_pack
 from engine.schema_model import FieldValidationError
 
 # === Logging ===
@@ -80,7 +81,9 @@ def lambda_handler(event, context):
     try:
         result = extractor.extract(doc, pack.task)
         full_text = result.text or ""
-        extracted = pack.normalize(pack.validate_fields(result.fields))
+        extracted, evidence = pack.read_answer(result.fields)
+        with_page = sum(1 for e in evidence.values() if e["page"] is not None)
+        logger.info(f"Evidence: page found for {with_page} of {len(evidence)} fields")
     except ExtractionError as e:
         logger.error(f"AI Extraction Failed: {e}")
         full_text = e.text or ""
@@ -114,7 +117,10 @@ def lambda_handler(event, context):
 
     # 3. Checks: the pack's rules, in order.
     if status != "FAIL":
-        reasons = pack.run_rules(extracted)
+        results = pack.run_rules(extracted)
+        # Rule names and outcomes only: no document values in the logs.
+        logger.info("Checks: " + ", ".join(f"{r.rule}={r.outcome}" for r in results))
+        reasons = failure_reasons(results)
         if reasons:
             status = "FAIL"
 
