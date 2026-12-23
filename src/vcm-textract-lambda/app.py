@@ -1,11 +1,10 @@
 """
 VAT Compliance Monitor (VCM) - Extraction Engine
-Version: 2.0 (March 2026)
-Architect: Kevin Della Piazza
+Author: Kevin Della Piazza
 
 This Lambda orchestrates a hybrid extraction-validation pipeline:
 1. Vision Layer: Amazon Textract for raw OCR.
-2. Reasoning Layer: Claude 4.5 Haiku (Few-Shot) for semantic parsing.
+2. Reasoning Layer: Claude Haiku 4.5 on Amazon Bedrock (few-shot) for field extraction.
 3. Guardrail Layer: Deterministic math & regex validation.
 """
 
@@ -15,7 +14,6 @@ import json
 import datetime
 import os
 import urllib3
-import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 import logging
@@ -30,20 +28,28 @@ logger.setLevel(logging.INFO)
 s3 = boto3.client('s3')
 textract = boto3.client('textract')
 dynamodb = boto3.resource('dynamodb')
-secrets_manager = boto3.client('secretsmanager')
-
-# === BEDROCK CLIENT ===
-bedrock = boto3.client(service_name='bedrock-runtime', region_name='eu-central-1')
+ssm = boto3.client('ssm')
 
 # === CONFIGURATION ===
+# Model and region come from the SAM template. BEDROCK_MODEL_ID is an inference
+# profile ID (e.g. "eu.anthropic.claude-haiku-4-5-20251001-v1:0"), so no account
+# number is needed. The profile is called in the stack's own region (AWS_REGION,
+# set by the Lambda runtime), which is also the region the IAM policy allows.
+BEDROCK_MODEL_ID = os.environ['BEDROCK_MODEL_ID']
+BEDROCK_REGION = os.environ['AWS_REGION']
 STATUS_TABLE_NAME = os.environ['STATUS_TABLE_NAME']
 CONFIG_BUCKET = os.environ['CONFIG_BUCKET']
 CONFIG_FILE_KEY = os.environ['CONFIG_FILE_KEY']
 PARQUET_BUCKET = os.environ['PARQUET_BUCKET']
 PARQUET_PREFIX = os.environ['PARQUET_PREFIX']
-SLACK_SECRET_NAME = os.environ['SLACK_SECRET_NAME']
+# Optional: SSM Parameter Store SecureString holding the Slack webhook URL.
+# Empty means Slack notifications are off.
+SLACK_PARAMETER_NAME = os.environ.get('SLACK_PARAMETER_NAME', '')
 
 table = dynamodb.Table(STATUS_TABLE_NAME)
+
+# === BEDROCK CLIENT ===
+bedrock = boto3.client(service_name='bedrock-runtime', region_name=BEDROCK_REGION)
 
 # === GLOBAL CACHE ===
 CACHED_SLACK_WEBHOOK_URL = None
@@ -91,24 +97,21 @@ def load_allowed_rates():
 
 def get_slack_webhook():
     """
-    Securely fetches the Slack Webhook URL from AWS Secrets Manager.
-    Uses caching to avoid repeated SecretValue calls.
+    Fetches the Slack webhook URL from an SSM Parameter Store SecureString.
+    Returns None when Slack is not configured. The value is cached per container.
     """
     global CACHED_SLACK_WEBHOOK_URL
+    if not SLACK_PARAMETER_NAME:
+        return None
     if CACHED_SLACK_WEBHOOK_URL:
         return CACHED_SLACK_WEBHOOK_URL
 
     try:
-        response = secrets_manager.get_secret_value(SecretId=SLACK_SECRET_NAME)
-        secret_string = response['SecretString']
-        try:
-            secret_data = json.loads(secret_string)
-            CACHED_SLACK_WEBHOOK_URL = secret_data.get('webhook_url', secret_string)
-        except json.JSONDecodeError:
-            CACHED_SLACK_WEBHOOK_URL = secret_string
+        response = ssm.get_parameter(Name=SLACK_PARAMETER_NAME, WithDecryption=True)
+        CACHED_SLACK_WEBHOOK_URL = response['Parameter']['Value']
         return CACHED_SLACK_WEBHOOK_URL
     except Exception as e:
-        logger.error(f"Error retrieving Slack secret: {e}")
+        logger.error(f"Error retrieving Slack webhook parameter: {e}")
         return None
 
 def send_slack_notification(msg):
@@ -130,8 +133,7 @@ def save_parquet_to_s3(data: dict, key: str):
     Enables high-performance analytics via Amazon Athena.
     """
     try:
-        df = pd.DataFrame([data])
-        tbl = pa.Table.from_pandas(df)
+        tbl = pa.Table.from_pylist([data])
         tmp_path = f"/tmp/{key}.parquet"
         pq.write_table(tbl, tmp_path)
 
@@ -234,7 +236,7 @@ Return ONLY valid JSON. No preamble, no markdown.
 
     try:
         response = bedrock.invoke_model(
-            modelId="arn:aws:bedrock:eu-central-1:099220985688:inference-profile/eu.anthropic.claude-haiku-4-5-20251001-v1:0",
+            modelId=BEDROCK_MODEL_ID,
             body=body
         )
         response_body = json.loads(response.get("body").read())

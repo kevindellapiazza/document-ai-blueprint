@@ -1,270 +1,268 @@
-# ✅ VCM — VAT Compliance Monitor
+# VCM — VAT Compliance Monitor
 
-[![Build Status](https://github.com/kevindellapiazza/vat-compliance-monitor/actions/workflows/build-test.yml/badge.svg)](https://github.com/kevindellapiazza/vat-compliance-monitor/actions)
+[![Build Status](https://github.com/kevindellapiazza/document-ai-blueprint/actions/workflows/build-test.yml/badge.svg)](https://github.com/kevindellapiazza/document-ai-blueprint/actions)
 [![Infrastructure as Code](https://img.shields.io/badge/IaC-AWS%20SAM-orange.svg)](https://aws.amazon.com/serverless/sam/)
 
-> An end-to-end, serverless pipeline on AWS for real-time validation of European VAT invoices. Fully deployed and managed with Infrastructure as Code.  
-It evolves beyond traditional OCR by implementing a Hybrid **GenAI Architecture**, leveraging **AWS Bedrock** (Claude 4.5 Haiku) to semantically understand documents information.
+> A serverless pipeline on AWS that checks European VAT invoices as soon as they are uploaded. Amazon Textract reads the text, **Claude Haiku 4.5 on Amazon Bedrock** extracts the key fields, and plain Python code verifies them. The whole stack is defined as code with AWS SAM.
+
+**Status:** the VAT Compliance Monitor was released as [v3.1.0](https://github.com/kevindellapiazza/document-ai-blueprint/releases/tag/v3.1.0). The project is evolving into the **Document AI Blueprint** (v4): a reusable engine for document checks with measured accuracy and cost per document. Since v3.1.0, the stack has been cleaned up for cost (see "Changes since v3.1.0").
 
 ---
 
-## 🎯 The Business Problem (Why This Project?)
+## The business problem
 
--   💸 Companies lose dozens of hours per month manually validating invoices for tax compliance.
--   ❌ Small VAT mismatches can lead to major penalties, audit failures, or rejected tax filings.
--   📉 Compliance processes are often fragmented across disconnected tools, creating manual verification loops and high error risk.
+- Checking supplier invoices by hand is slow and repetitive work for finance teams.
+- A wrong VAT rate, an invalid VAT ID or totals that do not add up can lead to rejected filings or penalties.
+- The checks are often spread across email, spreadsheets and accounting tools, so errors are easy to miss.
 
-As a Solution Architect, I designed VCM to showcase how automation can transform financial operations.
-
----
-
-## ⚡ The Result
-
-A system that is:
-
-- ✅ **Smart Compliance:** flags errors in incorrectly filled invoices and confirms valid ones
-- ✅ **Scalable:** can handle hundreds of invoices per day  
-- ✅ **Cost-effective:** runs on AWS with near-zero infrastructure cost  
-- ✅ **Fully automated:** no human intervention required  
+VCM shows how this work can be automated on AWS, while a person still handles the invoices that fail a check.
 
 ---
 
-## 🌐 Interactive Preview
+## What it does
 
-Test the full invoice compliance pipeline via the cloud-hosted Streamlit interface:
-🔗 **[Launch Validation App](https://vat-compliance-monitor-lfentssvkbaggt5qrfekkb.streamlit.app/)** 📤
+- **Checks every uploaded PDF invoice (up to 2 MB) automatically:** VAT ID format, VAT rate and totals.
+- **Flags failures with the reason** (for example "Invalid VAT rate 0.25 for country IT") and emails them to a person for review.
+- **Pay-per-use:** only serverless, on-demand services; nothing runs when no invoice is uploaded.
+- **Supports six countries:** Italy, Germany, France, Spain, Belgium and Switzerland.
 
-Upload a sample invoice to trigger real-time processing, validation, and alerts.
+Accuracy and cost per invoice have not been measured on a test set yet. Measuring them is a core part of v4.
 
 ---
 
-## 🗺️ System Architecture
+## Interactive preview
 
-This diagram shows how invoices flow through the system from upload to validation and analytics.
+Try the pipeline in the Streamlit app:
+**[Launch Validation App](https://vat-compliance-monitor-lfentssvkbaggt5qrfekkb.streamlit.app/)**
+
+The "Instant Demo" and "Analytics Dashboard" pages show stored results. The "Live Pipeline Test" page uploads a real invoice to AWS and is password-protected to control cost: message me on LinkedIn for access.
+
+---
+
+## System architecture
+
+This diagram shows how invoices flow through the system from upload to validation and analytics. It still shows the `ocrmypdf` preprocessing step of v3.1.0, which has since been removed.
 
 ![Architecture Diagram](docs/VCM-architecture.png)
 
 ### Medallion layers
-The project follows the Medallion Architecture approach, structuring data into three distinct layers:
 
-* **Bronze:** for storing raw, ingested data.
-* **Silver:** for cleaned, processed, and transformed data.
-* **Gold:** for business-ready datasets.
+The data is organized in three layers, following the Medallion Architecture approach:
 
-![Architecture Diagram](docs/VCM_medallion_architecture.drawio.png)
+* **Bronze:** raw, ingested data.
+* **Silver:** cleaned and processed data.
+* **Gold:** business-ready datasets.
 
+![Medallion Architecture Diagram](docs/VCM_medallion_architecture.drawio.png)
 
-This layered design improves data quality, reliability, and usability. **[Full methodology here](https://github.com/kevindellapiazza/data-foundations-for-ai)**
-
----
-
-## 🚀 How It Works (The Intelligence Pipeline)
-
-1.  **Ingestion & Preprocessing:**
-    A user uploads a PDF to the `raw/` prefix in the **Invoice Bucket**. This S3 event triggers a Docker-based **`preprocess-lambda`** that uses `ocrmypdf` to deskew, clean noise, and apply a text layer to scanned documents, ensuring high-quality input for the AI.
-
-2.  **Hybrid GenAI Extraction (The Core):**
-    The new file in the `processed/` prefix triggers the **`textract-lambda`**, which executes a 3-step intelligence pipeline:
-    * **Vision Layer (Textract):** Uses **Amazon Textract** to extract raw text from the document pixels.
-    * **Semantic Layer (GenAI):** Sends the raw text to **AWS Bedrock (Claude 4.5 Haiku)** via secure PrivateLink. The LLM intelligently identifies key entities (VAT ID, Total, Rates, Currency) regardless of the document layout.
-    * **Deterministic Guardrails:** A Python logic layer performs mathematical cross-checks (e.g., `Net_Amount + VAT_Amount == Total_Amount`) to validate the AI's output against strict tax rules.
-
-3.  **Storage & State:**
-    * Validation status (`PASS`/`FAIL`) is saved to **Amazon DynamoDB** for real-time tracking.
-    * Structured data is converted to **Parquet** and saved to the separate **Analytics Bucket** (`vcm-config-kevin`) for BI.
-    * An operational update is sent to **Slack** for monitoring.
-
-4.  **Critical Alerting:**
-    A `FAIL` status written to DynamoDB triggers the **`alert-lambda`** via a DynamoDB Stream. This function sends a detailed failure notification via **Amazon SES (email)** to the finance team.
-
-5.  **Serverless Analytics:**
-    An **AWS Glue Crawler** catalogs the Parquet files from the Analytics Bucket, making them instantly queryable using standard SQL in **Amazon Athena**.
+**[Full methodology here](https://github.com/kevindellapiazza/data-foundations-for-ai)**
 
 ---
 
-## ✨ Key Features & Architectural Highlights
+## How it works
 
-1.  **100% Infrastructure as Code (IaC):** The entire cloud infrastructure: S3 buckets, DynamoDB tables, all three Lambda functions, IAM roles, and event triggers, is defined in a single `template.yaml` file. The whole system can be reliably deployed in any AWS account with a single `sam deploy` command.
+1.  **Upload:**
+    A PDF uploaded to the `raw/` prefix of the invoice bucket triggers the extraction Lambda.
 
-2.  **Automated Preprocessing for "Dirty" PDFs:** The system solves the common problem of unreadable documents. A Docker-based Lambda function uses `ocrmypdf` to clean and apply a text layer to any incoming PDF, ensuring even scanned documents are machine-readable.
+2.  **Extraction and validation:**
+    The **extraction Lambda** runs three steps:
+    * **Text extraction:** **Amazon Textract** (`DetectDocumentText`) reads the text from the document, including scanned pages.
+    * **Field extraction:** **Claude Haiku 4.5 on Amazon Bedrock** receives the text and returns seven fields: supplier VAT ID, country, currency, net total, VAT rate, VAT amount and total amount. The call goes through an EU cross-region inference profile.
+    * **Deterministic checks:** Python code verifies the fields (see "AI reliability" below).
 
-3.  **AI-Powered Data Extraction:** **AWS Textract + AWS Bedrock (Claude 4.5 Haiku)** intelligently extracts structured data (VAT IDs, amounts, dates) from the cleaned PDFs, overcoming variations in invoice layouts.
+3.  **Storage and state:**
+    * The result (`PASS` or `FAIL`, with the reasons) is saved to **Amazon DynamoDB**.
+    * The structured data is also saved as **Parquet** in a separate analytics bucket.
+    * A short status message is sent to **Slack**, if Slack is configured.
 
-4.  **Data Lake & Analytics Layer:** Processed data is saved in the optimized **Parquet** format. An **AWS Glue Crawler**, also defined as code, automatically catalogs this data, making it instantly queryable via standard SQL with **Amazon Athena**.
+4.  **Alerting (optional):**
+    When alert addresses are configured, a `FAIL` result written to DynamoDB triggers the **alert Lambda** through a DynamoDB stream. It emails the details to the finance team with **Amazon SES**.
 
-
----
-
-## 🔐 Enterprise Grade Security & Compliance (GDPR/FADP)
-
-This architecture is engineered for **Banking & Healthcare standards**, ensuring total data sovereignty. Unlike standard API integrations (e.g., public ChatGPT), this solution utilizes **AWS Bedrock** to guarantee:
-
-* **Zero Data Retention:** Under AWS Bedrock terms, input/output data is **NEVER** used to train the base foundation models. Your data remains yours.
-* **Data Sovereignty:** Inference occurs strictly within the selected AWS Region (e.g., `eu-central-1`), ensuring data never crosses geopolitical borders, compliant with **GDPR** and **Swiss FADP**.
-* **Network Isolation:** The Lambda function communicates with the AI Model via **AWS PrivateLink**, meaning sensitive invoice data never traverses the public internet.
-* **Encryption:** All data is encrypted in transit (TLS 1.2+) and at rest (KMS AES-256).
-
-### ⚖️ Legal Framework & DPA
-By utilizing the AWS Bedrock abstraction layer, this architecture adheres to:
-* **Anthropic Data Processing Addendum (DPA):** Compliant with EU SCCs (Standard Contractual Clauses).
-* **Swiss Addendum:** Specific compliance for the Swiss Federal Act on Data Protection.
+5.  **Analytics:**
+    An **AWS Glue crawler**, run on demand, catalogs the Parquet files so they can be queried with SQL in **Amazon Athena**.
 
 ---
 
-## 🛡️ AI Reliability: The "Trust but Verify" Protocol
+## Key features
 
-To prevent "hallucinations" in financial data, the system implements a post-extraction **deterministic validation protocol**.
+1.  **Infrastructure as Code:** S3 buckets, DynamoDB table, the Lambda functions, IAM roles, log groups and event triggers are defined in one `sam/template.yaml` file and deployed with `sam deploy`.
 
-1.  **Semantic Extraction**: **Claude 4.5 Haiku** handles the semantic interpretation, identifying key entities (VAT IDs, Net Total, VAT Amount, Total Amount) regardless of the invoice layout or language.
-2.  **Hard-coded Guardrails**: Extracted data passes through a Python validation engine that applies two rigorous checks:
-    * **Mathematical Integrity**: The invoice total is recalculated. If `(Net_Amount + VAT_Amount) != Total_Amount` (±0.05 tolerance), the document is flagged.
-    * **Regulatory Compliance (Regex)**: The supplier’s VAT ID is verified against country-specific Regex patterns (IT, ES, DE, FR, CH, BE) to ensure formal validity.
-3.  **Automated Rejection**: If any check fails, the pipeline status immediately shifts to `FAIL`, notifying the finance team for manual review via Email (SES).
+2.  **Scanned PDFs without extra steps:** Amazon Textract reads scanned pages directly, so no separate OCR step is needed.
 
-This hybrid approach ensures the **flexibility** of GenAI in document interpretation while maintaining the **safety** of deterministic code for tax and legal compliance.
+3.  **AI-based field extraction:** Amazon Textract plus Claude Haiku 4.5 extract VAT IDs, amounts and rates from invoices with different layouts and languages.
+
+4.  **Analytics layer:** results are stored as Parquet and cataloged by AWS Glue, so they can be queried with standard SQL in Amazon Athena.
+
 ---
 
-## 📊 Analytics-Ready Data Lake
+## Data handling
 
-The pipeline is designed for more than just real-time processing; it creates an **analytics-ready data lake**.
+What happens to an invoice, step by step:
 
-1.  The `VcmTextractLambda` saves all results to an S3 bucket in the high-efficiency columnar **Parquet** format.
-2.  An **AWS Glue Crawler** scans these files and automatically populates the AWS Data Catalog.
-3.  The data is immediately available for complex SQL analysis via **AWS Athena**, without the need for a database.
+* **Region:** the stack runs in `eu-central-1` (Frankfurt). Bedrock is called through an EU cross-region inference profile. AWS documents that requests to an inference profile tied to a geography, such as the EU, [stay within that geography](https://docs.aws.amazon.com/bedrock/latest/userguide/geographic-cross-region-inference.html), so a request can be processed in another EU region.
+* **Model provider:** according to the [Amazon Bedrock documentation](https://docs.aws.amazon.com/bedrock/latest/userguide/data-protection.html), model providers do not have access to customer prompts and completions.
+* **Storage:** uploaded PDFs are deleted from S3 automatically after 30 days (configurable); old object versions after 7 more days. The extracted fields, the result and the first 3,000 characters of the document text are stored in DynamoDB and, as Parquet, in S3.
+* **Encryption:** both S3 buckets use server-side encryption with S3-managed keys (SSE-S3, AES-256). DynamoDB encrypts data at rest by default. All calls to AWS services use TLS.
+* **Leaving AWS:** the Slack message contains the invoice ID, country, status and reason. The alert email contains the invoice ID and the failure reason.
+* **Network:** the Lambda functions call AWS services through their public HTTPS endpoints.
 
-The query below successfully retrieves data from the data lake and returns the results from our batch test, confirming that the pipeline is fully operational from upload to analysis.
+### Private networking (AWS PrivateLink): ready to add, off on purpose
+
+PrivateLink would keep the traffic between the Lambda functions and Bedrock inside the AWS network, without public endpoints. It is a known, well-documented change, deliberately not enabled because it adds a fixed monthly cost that this project does not need yet.
+
+What it takes:
+* run the Lambda functions in private subnets of a VPC;
+* add an interface VPC endpoint for `bedrock-runtime` (and for Textract and SSM, if all traffic must stay private);
+* add gateway endpoints for S3 and DynamoDB (free);
+* keep in mind that the Slack webhook is on the internet, so it would need a NAT gateway or would be dropped.
+
+Cost: an interface endpoint costs 0.012 USD per hour per Availability Zone in Frankfurt, plus 0.01 USD per GB processed (AWS price list, December 2026). One endpoint in two Availability Zones is about 17.5 USD per month, even with no traffic. For a demo that sits idle most of the time, that is the main cost, so it stays off until a client needs it.
+
+---
+
+## AI reliability: Claude reads, code verifies
+
+The model's output is never trusted on its own. After extraction, Python code applies three groups of checks:
+
+1.  **VAT ID format:** the supplier's VAT ID must match the national pattern for its country (IT, DE, FR, ES, CH, BE).
+2.  **Allowed VAT rate:** the rate must be in the table of allowed rates for that country ([`config/allowed-vat-rates.csv`](config/allowed-vat-rates.csv)).
+3.  **Math checks** (0.05 tolerance for rounding): net × rate = VAT, net + VAT = total, total − VAT = net.
+
+If any check fails, or if the model's answer cannot be read, the status becomes `FAIL` and the invoice goes to a person by email. Files over 2 MB or that are not PDFs are skipped and only logged. The system flags problems; it does not replace human review.
+
+---
+
+## Analytics-ready data lake
+
+1.  The `textract-lambda` saves every result to S3 in **Parquet**, a columnar format.
+2.  An **AWS Glue crawler** scans these files and updates the AWS Glue Data Catalog.
+3.  The data can then be queried with SQL in **Amazon Athena**, without a database server.
+
+The query below reads the results of a batch test from the data lake.
 
 ![Athena Query Results](docs/athena_test.png)
 
 ---
 
-## 🔔 Observability & Alerting in Action
-
-The system implements a **Multi-Channel Notification Strategy** to ensure rapid incident response.
+## Notifications
 
 ![Alerts Notification Example](docs/alert_example.png)
 
-* **Slack (Operational Feed):** A real-time stream of every processed invoice. Used by the DevOps/Ops team to monitor throughput and general system health.
-* **Email SES (Critical Alert):** A targeted alert sent to the Finance Team **only** when a validation fails (`status: FAIL`), allowing for immediate manual intervention.
+* **Slack (operational feed):** one message for every processed invoice, to follow throughput and errors.
+* **Email via SES (alert):** sent **only** when an invoice fails a check (`status: FAIL`), so a person can review it.
 
 ---
 
+## Cost
 
-## 💰 Cloud Cost Estimate (10,000 Invoices / Month)
-
-This system is optimized for affordability, even at an enterprise scale.  
-All costs are based on **eu-central-1 (Frankfurt)** region.
-
-### 🧮 Monthly Cost — 10,000 Invoices (Enterprise Usage)
-
-| Service | Approx. Cost | Description |
-| :--- | :--- | :--- |
-| **Textract OCR** | $15.00 | 1 page/invoice × 10,000 × $0.0015 |
-| **Bedrock AI** | **$4.50** | **GenAI Extraction** (Claude 4.5 Haiku). ~$0.00045 per invoice (Input+Output tokens). |
-| **Lambda compute** | $0.20 | Slightly higher runtime for AI calls (~1000ms avg). |
-| **Amazon SES** | $1.00 | 10,000 failure/success alerts emails. |
-| **S3 Storage** | ~$0.20 | PDFs (Raw/Processed) + Parquet Data Lake. |
-| **Glue + Athena** | ~$1.00 | 1 crawler run + ~50 analytical queries. |
-| **TOTAL** | **~$21.90 / month** | **Fully serverless, GenAI-powered pipeline.** |
-
-> 🔍 **FinOps Insight:** Even with advanced Generative AI, the cost per invoice remains **under $0.003**. The ROI compared to manual data entry (human cost) is >100x.
+Cost per invoice has not been measured yet. The main pay-per-use costs are Textract (per page), Bedrock (per token) and Lambda (per millisecond); S3, DynamoDB and Athena add very little at this volume. A few small costs remain when idle: DynamoDB point-in-time recovery and S3 storage of results and of documents not yet deleted. Each Glue crawler run is billed. The Slack webhook is kept in SSM Parameter Store, whose standard parameters are free, instead of Secrets Manager (about 0.40 USD per secret per month). v4 measures the cost of every document on a test set and reports it next to the accuracy.
 
 ---
 
-## 🔐 AWS Security Best Practices (Deployed in eu-central-1)
+## AWS security practices
 
-| Layer     | Practice |
-|-----------|----------|
-| **S3**    | Server-side encryption (SSE-S3) enabled by default |
-| **IAM**   | Each Lambda has least-privilege IAM roles (S3 + logging only) |
-| **SES**   | Sandbox mode; verified sender & recipients only |
-| **Parquet Output** | Stored in private S3 path, queryable only via Athena |
-| **Monitoring** | CloudWatch logs + EventBridge alerts on failures |
-| **No Public Access** | All resources use private IAM-authenticated triggers |
-
-> ✅ Compliant with AWS’s Well-Architected security pillar.
+| Layer | Practice |
+|-------|----------|
+| **S3** | Block Public Access on both buckets; SSE-S3 encryption; versioning on the invoice bucket |
+| **IAM** | One role per Lambda with scoped permissions; Bedrock access limited to one model through the EU inference profile |
+| **Secrets** | Slack webhook stored as an SSM Parameter Store SecureString, not in the code |
+| **SES** | Sends only from a verified sender identity |
+| **Monitoring** | Lambda logs in Amazon CloudWatch, kept for 14 days |
+| **Tags** | Every billable resource tagged with `project`, `env` and `pack`, so costs can be tracked |
 
 ---
 
+## Deployment
 
-## 📦 Deployment
-
-The entire infrastructure for this project is defined in the `sam/template.yaml` file and deployed as a single, cohesive stack using the AWS SAM Framework.
+The infrastructure is defined in `sam/template.yaml` and deployed as one stack with AWS SAM.
 
 #### Prerequisites
--   AWS Account & IAM User
--   AWS CLI (configured with credentials)
+-   An AWS account and credentials for the AWS CLI
+-   AWS CLI
 -   AWS SAM CLI
--   Docker Desktop
+-   Python 3.12
 
-#### Deployment Steps
+#### Steps
 1.  **Clone the repository:**
 
     ```bash
-    git clone [https://github.com/kevindellapiazza/vat-compliance-monitor.git](https://github.com/kevindellapiazza/vat-compliance-monitor.git)
-    cd vat-compliance-monitor
+    git clone https://github.com/kevindellapiazza/document-ai-blueprint.git
+    cd document-ai-blueprint
     ```
 2.  **Build the application:**
 
     ```bash
-    sam build -t sam/template.yaml
+    sam build --config-env dev
     ```
-    This command builds the Docker image and packages the Lambda functions.
+    This packages the Lambda functions. The `dev` settings (stack name, region, AWS profile, tags) are in `samconfig.toml`.
 3.  **Deploy the stack:**
 
     ```bash
-    sam deploy --guided
+    sam deploy --config-env dev
     ```
-    This command starts a guided deployment. You will be prompted to enter parameters for your unique bucket name and secrets (emails, Slack URL).
+    Bucket names are built from the stack name, account and region. Email alerts and Slack are optional: to turn them on, pass `--parameter-overrides Env=dev Pack=vat_invoice_eu` followed by `AlertEmailFrom=... AlertEmailTo=...` (a verified SES identity) and/or `SlackWebhookParameterName=...` (an SSM SecureString). Repeat `Env` and `Pack`: overrides on the command line replace the ones in `samconfig.toml`.
+4.  **Upload the VAT rates table** to the config bucket at `config/allowed-vat-rates.csv`.
 
 ---
 
-## 🔧 Tools & Technologies
+## Tools and technologies
 
--   **IaC:** AWS SAM CLI
--   **Compute:** AWS Lambda (Python 3.12 Runtime & Docker Container Image)
--   **AI / OCR:** AWS Textract, AWS Bedrock (Claude 4.5 Haiku)
+-   **IaC:** AWS SAM
+-   **Compute:** AWS Lambda (Python 3.12)
+-   **AI / OCR:** Amazon Textract, Amazon Bedrock (Claude Haiku 4.5)
 -   **Storage:** Amazon S3, Amazon DynamoDB
--   **Data Analytics:** AWS Glue, Amazon Athena
--   **Alerting:** Amazon SES, Slack Webhooks
--   **CI/CD:** GitHub Actions
+-   **Analytics:** AWS Glue, Amazon Athena
+-   **Alerting:** Amazon SES, Slack webhooks (both optional)
+-   **CI:** GitHub Actions
 -   **Frontend:** Streamlit
 
 ---
 
-## 🧠 Skills Demonstrated
+## Skills demonstrated
 
--   **Infrastructure as Code (IaC):** Designed and deployed a complete, multi-resource cloud application from a single, reusable AWS SAM template.
--   **Serverless & Event-Driven Architecture:** Built a robust, scalable, and cost-efficient pipeline using S3 event triggers, Lambda functions, and DynamoDB Streams.
--   **AI/ML Integration:** Leveraged AWS Textract and AWS Bedrock for intelligent document processing (OCR) to extract structured data from unstructured PDFs.
--   **Data Engineering:** Created a data pipeline that transforms and stores data in an analytics-optimized format (Parquet) and built a data catalog with AWS Glue for querying in Amazon Athena.
--   **CI/CD & DevOps:** Implemented a Continuous Integration workflow with GitHub Actions to automate code quality checks and testing.
--   **Cloud Security:** Applied the principle of least privilege with specific IAM roles for each service and managed secrets securely outside of version control using parameters.
-
----
-
-## ✅ Continuous Integration (CI)
-
-This project uses **GitHub Actions** to automatically run quality checks on every commit:
--   Check code quality with **Ruff**.
--   Run tests with **Pytest**.
+-   **Infrastructure as Code:** a complete multi-resource application in one reusable AWS SAM template.
+-   **Event-driven serverless architecture:** S3 event triggers, Lambda functions and DynamoDB streams.
+-   **AI integration:** Amazon Textract and Amazon Bedrock to extract structured data from PDFs, with deterministic checks on the output.
+-   **Data engineering:** results stored as Parquet and cataloged with AWS Glue for SQL queries in Amazon Athena.
+-   **CI:** a GitHub Actions workflow that runs linting and tests on every push.
+-   **Cloud security:** one scoped IAM role per function and secrets kept out of the code.
 
 ---
 
-## 📦 Configuration
+## Continuous integration (CI)
 
-Validation logic is driven by the file:  
-`data/allowed-vat-rates.csv`
-
-This file maps each country code to its allowed VAT rates and enables country-specific rule checks.  
-Making this external (not hardcoded) ensures scalability and maintainability.
+**GitHub Actions** runs on every push and pull request:
+-   code checks with **Ruff**;
+-   tests with **Pytest**. The current test suite is minimal; real unit tests come with v4.
 
 ---
 
-## 🛡️ License & Use
+## Configuration
 
-This project is proprietary and published for **educational and portfolio use only**. 
+The allowed VAT rates per country are in:
+[`config/allowed-vat-rates.csv`](config/allowed-vat-rates.csv)
 
-For full details on what you can and cannot do with this code, please refer to the [LICENSE.md](LICENSE.md) file.
+The Lambda reads this file from S3, so the rates can be changed without changing the code.
+
+---
+
+## Changes since v3.1.0
+
+Cost and security clean-up, before the v4 work starts:
+
+-   **Removed the `ocrmypdf` preprocessing Lambda.** Textract already reads scanned pages, and the container image of more than 1 GB slowed every deploy and cost money in Amazon ECR. A local test with and without `ocrmypdf` on the evaluation set is planned, to decide with numbers.
+-   **Automatic deletion:** uploaded documents after 30 days, logs after 14 days.
+-   **Secrets:** the Slack webhook moved from Secrets Manager to SSM Parameter Store.
+-   **Tags** `project`, `env` and `pack` on every billable resource.
+-   **Model and region from configuration;** the Lambda can call only one model, through the EU inference profile.
+-   **Python 3.12** everywhere; CI runs tests as well as linting.
+
+---
+
+## License and use
+
+This project is proprietary and published for **educational and portfolio use only**.
+
+For full details on what you can and cannot do with this code, see [LICENSE.md](LICENSE.md).
 
 **All rights reserved © 2026 Kevin Della Piazza**
