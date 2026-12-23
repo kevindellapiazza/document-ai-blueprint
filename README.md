@@ -1,6 +1,6 @@
 # ✅ VCM — VAT Compliance Monitor
 
-[![Build Status](https://github.com/kevindellapiazza/vat-compliance-monitor/actions/workflows/build-test.yml/badge.svg)](https://github.com/kevindellapiazza/vat-compliance-monitor/actions)
+[![Build Status](https://github.com/kevindellapiazza/document-ai-blueprint/actions/workflows/build-test.yml/badge.svg)](https://github.com/kevindellapiazza/document-ai-blueprint/actions)
 [![Infrastructure as Code](https://img.shields.io/badge/IaC-AWS%20SAM-orange.svg)](https://aws.amazon.com/serverless/sam/)
 
 > An end-to-end, serverless pipeline on AWS for real-time validation of European VAT invoices. Fully deployed and managed with Infrastructure as Code.  
@@ -201,8 +201,8 @@ The entire infrastructure for this project is defined in the `sam/template.yaml`
 1.  **Clone the repository:**
 
     ```bash
-    git clone [https://github.com/kevindellapiazza/vat-compliance-monitor.git](https://github.com/kevindellapiazza/vat-compliance-monitor.git)
-    cd vat-compliance-monitor
+    git clone https://github.com/kevindellapiazza/document-ai-blueprint.git
+    cd document-ai-blueprint
     ```
 2.  **Build the application:**
 
