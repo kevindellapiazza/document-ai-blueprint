@@ -1,1 +1,2 @@
 pyarrow==27.0.0
+PyYAML==6.0.5

@@ -1,0 +1,56 @@
+# Model prices used to compute the cost of each document.
+#
+# Prices are for the EU cross-region inference profiles ("eu." prefix), which carry a
+# 10% premium over global endpoints (we use EU profiles for data residency).
+#
+# Source: AWS Price List API, service code AmazonBedrockFoundationModels,
+#   region eu-central-1, "Standard" (regional) on-demand usage types.
+#   Price list publication date: 2026-12-22. Queried: 2026-12-23.
+# Long-context threshold: Anthropic pricing page
+#   https://platform.claude.com/docs/en/about-claude/pricing (read 2026-12-23):
+#   "A request's prompt length counts all of its input tokens, including cache reads and
+#   cache writes." A request over the threshold pays the long-context prices for all its
+#   tokens. The AWS price list has separate "Long Context" usage types for Haiku 5.5;
+#   it does not state the threshold itself.
+#
+# Units: USD per 1,000,000 tokens. Thinking tokens are billed as output tokens.
+# Review these prices before every eval report and at least once a month.
+
+currency: USD
+unit_tokens: 1000000
+source: "AWS Price List API, AmazonBedrockFoundationModels, eu-central-1, regional (EU profile)"
+price_list_publication_date: "2026-12-22"
+retrieved: "2026-12-23"
+
+models:
+  anthropic.claude-haiku-5-5:
+    # Prompt (all input tokens, cache reads and writes included) up to this size:
+    long_context_threshold_tokens: 100000
+    standard:
+      input: 0.11
+      output: 0.55
+      cache_read: 0.011
+      cache_write_5m: 0.1375
+      cache_write_1h: 0.22
+    long_context:
+      input: 0.55
+      output: 2.75
+      cache_read: 0.055
+      cache_write_5m: 0.6875
+      cache_write_1h: 1.10
+
+  anthropic.claude-sonnet-5-5:
+    standard:
+      input: 2.20
+      output: 11.00
+      cache_read: 0.11
+      cache_write_5m: 2.75
+      cache_write_1h: 4.40
+
+  anthropic.claude-haiku-4-5-20251001-v1:0:
+    standard:
+      input: 1.10
+      output: 5.50
+      cache_read: 0.11
+      cache_write_5m: 1.375
+      cache_write_1h: 2.20

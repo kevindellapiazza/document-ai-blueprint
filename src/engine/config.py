@@ -3,6 +3,10 @@
 import os
 from dataclasses import dataclass
 from functools import cache
+from pathlib import Path
+
+# Repository config/ folder, used when ENGINE_CONFIG_DIR is not set (tests, local runs).
+DEFAULT_CONFIG_DIR = Path(__file__).resolve().parents[2] / "config"
 
 
 @dataclass(frozen=True)
@@ -36,3 +40,8 @@ def get_settings() -> Settings:
         parquet_prefix=env["PARQUET_PREFIX"],
         slack_parameter_name=env.get("SLACK_PARAMETER_NAME", ""),
     )
+
+
+def config_dir() -> Path:
+    """Folder with models.yaml and pricing.yaml (ENGINE_CONFIG_DIR, else the repo's config/)."""
+    return Path(os.environ.get("ENGINE_CONFIG_DIR") or DEFAULT_CONFIG_DIR)
