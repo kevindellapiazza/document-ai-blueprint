@@ -13,7 +13,13 @@ from pathlib import Path
 
 import pytest
 
-from conftest import FIXED_TIMESTAMP, PACKS_DIR, answer_json
+from conftest import (
+    EXPECTED_EXPIRES_AT,
+    FIXED_TIMESTAMP,
+    PACKS_DIR,
+    answer_json,
+    evidence_json,
+)
 
 GOLDEN_DIR = Path(__file__).resolve().parents[1] / "golden"
 HAIKU_PROFILE_ID = "eu.anthropic.claude-haiku-5-5"
@@ -46,6 +52,11 @@ def record(**fields):
         "reason": "Passed",
         "ocr_text": "",
         "timestamp": FIXED_TIMESTAMP,
+        "record_version": 2,
+        "pack": "vat_invoice_eu",
+        "decision": "approved",
+        "evidence": evidence_json(VALID_IT),
+        "expires_at": EXPECTED_EXPIRES_AT,
     }
     base.update(fields)
     return base
@@ -85,8 +96,18 @@ def test_valid_invoice_passes_with_empty_ocr_text(pipeline):
     response = pipeline.handler(s3_event(), None)
 
     assert response == OK_RESPONSE
-    assert stored_item(fakes) == as_dynamo(record())
-    assert fakes.parquet_tables[0].to_pylist() == [record()]
+    item = stored_item(fakes)
+    checks = json.loads(item.pop("checks"))
+    assert [(c["rule"], c["outcome"]) for c in checks] == [
+        ("vat_id_format", "passed"), ("vat_rate_allowed", "passed"),
+        ("math_consistency", "passed"),
+    ]
+    assert item == as_dynamo(record())
+    row = fakes.parquet_tables[0].to_pylist()[0]
+    assert json.loads(row.pop("checks")) == checks
+    assert row == {
+        k: v for k, v in record().items() if k not in ("ocr_text", "evidence", "expires_at")
+    }
     fakes.textract.detect_document_text.assert_not_called()
     assert document_reads(fakes) == [{"Bucket": "test-invoice-bucket", "Key": "raw/INV-1001.pdf"}]
 
@@ -121,6 +142,7 @@ def test_rule_failure_is_stored_as_on_the_textract_path(pipeline):
 
     item = stored_item(fakes)
     assert item["status"] == "FAIL"
+    assert item["decision"] == "rejected"
     assert item["reason"] == "Invalid VAT rate 0.19 for country IT"
 
 
@@ -137,6 +159,7 @@ def test_unusable_model_answer_fails_the_invoice(pipeline, answer):
             country="N/A", vat_rate=0.0, vat_amount=0.0, net_total=0.0,
             total_amount=0.0, currency="N/A", supplier_vat_id="N/A",
             status="FAIL", reason="AI Extraction Failed",
+            decision="review", checks="[]", evidence="{}",
         )
     )
 

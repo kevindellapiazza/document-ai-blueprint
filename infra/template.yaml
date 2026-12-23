@@ -21,7 +21,7 @@ Parameters:
 
   DocumentRetentionDays:
     Type: Number
-    Description: Days after which uploaded documents are deleted from the invoice bucket.
+    Description: Days after which uploaded documents are deleted from the invoice bucket. Result records in DynamoDB (which contain quotes from the document) expire after the same period.
     Default: 30
     MinValue: 1
 
@@ -152,6 +152,12 @@ Resources:
       AttributeDefinitions: [{AttributeName: invoice_id, AttributeType: S}]
       KeySchema: [{AttributeName: invoice_id, KeyType: HASH}]
       BillingMode: PAY_PER_REQUEST
+      # Records hold short quotes from the document: DynamoDB deletes each record
+      # after its expires_at time (DocumentRetentionDays after processing), usually
+      # within a few days. Point-in-time recovery can restore it for up to 35 days. Free.
+      TimeToLiveSpecification:
+        AttributeName: expires_at
+        Enabled: true
       PointInTimeRecoverySpecification:
         PointInTimeRecoveryEnabled: true
       StreamSpecification: !If
@@ -206,6 +212,7 @@ Resources:
           PARQUET_BUCKET: !Sub "${AWS::StackName}-config-${AWS::AccountId}-${AWS::Region}"
           PARQUET_PREFIX: !Ref ParquetOutputPrefix
           PACK: !Ref Pack
+          DOCUMENT_RETENTION_DAYS: !Ref DocumentRetentionDays
           # The packs layer is extracted to /opt.
           PACKS_DIR: /opt
       Policies:

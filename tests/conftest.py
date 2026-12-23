@@ -28,6 +28,7 @@ ENV = {
     "STATUS_TABLE_NAME": "test-status-table",
     "PARQUET_BUCKET": "test-config-bucket",
     "PARQUET_PREFIX": "processed/parquet/",
+    "DOCUMENT_RETENTION_DAYS": "30",
     # Safety net: a client the harness forgets to fake fails fast and offline,
     # never reaching a real endpoint or a local AWS profile.
     "AWS_ENDPOINT_URL": "http://127.0.0.1:9",
@@ -36,6 +37,16 @@ ENV = {
 }
 
 FIXED_TIMESTAMP = "2026-01-02T03:04:05.000006"
+FIXED_EPOCH = 1767323045  # the same moment, in seconds since 1970 (UTC)
+# The record's DynamoDB expiry: DOCUMENT_RETENTION_DAYS after processing.
+EXPECTED_EXPIRES_AT = FIXED_EPOCH + 30 * 86400
+
+
+def evidence_json(fields: dict) -> str:
+    """The evidence column of the record for an answer made by answer_json."""
+    return json.dumps(
+        {name: {"page": 1, "quote": f"{name} on the invoice"} for name in fields}
+    )
 
 
 def answer_json(fields: dict) -> str:
@@ -176,6 +187,7 @@ def _load_pipeline(monkeypatch, fakes):
         datetime=types.SimpleNamespace(utcnow=lambda: fixed_now)
     )
     monkeypatch.setattr(m["worker"], "datetime", fake_datetime)
+    monkeypatch.setattr(m["worker"], "time", types.SimpleNamespace(time=lambda: FIXED_EPOCH))
 
     return Pipeline(
         fakes=fakes,

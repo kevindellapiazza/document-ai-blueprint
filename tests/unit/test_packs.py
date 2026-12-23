@@ -90,7 +90,9 @@ VALID = {
         ({}, []),
         ({"supplier_vat_id": None}, ["Missing VAT ID"]),
         ({"supplier_vat_id": "IT1"}, ["Invalid VAT ID format for IT"]),
-        ({"country": "US", "supplier_vat_id": "US1"}, ["Country code 'US' not supported"]),
+        # Changed on purpose: an unsupported country is skipped (out of scope, so the
+        # document goes to review), not a failure that could reject it.
+        ({"country": "US", "supplier_vat_id": "US1"}, []),
         ({"vat_rate": 0.19}, ["Invalid VAT rate 0.19 for country IT"]),
         ({"supplier_vat_id": "IT1", "total_amount": 1.0}, ["Invalid VAT ID format for IT"]),
         ({"total_amount": None}, []),
@@ -133,6 +135,16 @@ def test_each_rule_gives_a_result_with_outcome_reasons_and_inputs(packs):
     ]
 
 
+@pytest.mark.parametrize(
+    "country, reason",
+    [("US", "Country code 'US' not supported"), (None, "country is missing")],
+)
+def test_vat_rate_is_skipped_for_a_missing_or_unsupported_country(packs, country, reason):
+    pack = packs.load_pack("vat_invoice_eu", PACKS_DIR)
+    rate = pack.run_rules({**VALID, "country": country})[1]
+    assert (rate.rule, rate.outcome, rate.reasons) == ("vat_rate_allowed", "skipped", (reason,))
+
+
 def test_math_is_skipped_with_a_reason_when_a_number_is_missing(packs):
     pack = packs.load_pack("vat_invoice_eu", PACKS_DIR)
     math = pack.run_rules({**VALID, "total_amount": None})[-1]
@@ -150,7 +162,7 @@ def test_a_rule_sees_only_what_it_declared(packs, pack_copy):
         "RULES['peek'] = {'check': peek, 'fields': ['currency']}\n",
         encoding="utf-8",
     )
-    edit_manifest(pack_copy, rules=["peek"])
+    edit_manifest(pack_copy, rules=["peek"], decision=None)
     pack = packs.load_pack("vat_invoice_eu", pack_copy)
     assert pack.run_rules(VALID)[0].reasons == ("['currency'] []",)
 
@@ -162,7 +174,7 @@ def test_a_rule_with_a_wrong_return_value_is_reported(packs, pack_copy):
         + "\n\nRULES['bad'] = {'check': lambda fields, ctx: 'oops', 'fields': []}\n",
         encoding="utf-8",
     )
-    edit_manifest(pack_copy, rules=["bad"])
+    edit_manifest(pack_copy, rules=["bad"], decision=None)
     pack = packs.load_pack("vat_invoice_eu", pack_copy)
     with pytest.raises(packs.PackError, match="rule 'bad' must return a list of reasons"):
         pack.run_rules(VALID)
@@ -246,6 +258,16 @@ def test_answer_without_valid_evidence_is_rejected(packs, answer):
         ({"schema": "missing.json"}, "file 'missing.json' not found"),
         ({"prompt": "../../outside.md"}, "must be inside the pack folder"),
         ({"reference": {"rates": "reference/none.csv"}}, "file 'reference/none.csv'"),
+        ({"decision": ["vat_rate"]}, "decision must be a mapping"),
+        ({"decision": {"thresholds": 1}}, "decision has unknown keys ['thresholds']"),
+        ({"decision": {"required_fields": "vat_rate"}},
+         "decision: required_fields must be a list of names"),
+        ({"decision": {"required_fields": ["iban"]}},
+         "decision: required_fields ['iban'] are not in schema.json"),
+        ({"decision": {"reject_rules": ["no_such_rule"]}},
+         "decision: reject_rules ['no_such_rule'] are not in the rules list"),
+        ({"rules": ["vat_id_format"]},
+         "decision: reject_rules ['vat_rate_allowed', 'math_consistency'] are not in"),
     ],
 )
 def test_broken_manifest_is_rejected(packs, pack_copy, changes, message):
@@ -254,6 +276,28 @@ def test_broken_manifest_is_rejected(packs, pack_copy, changes, message):
         packs.load_pack("vat_invoice_eu", pack_copy)
     assert message in str(err.value)
     assert "pack 'vat_invoice_eu'" in str(err.value)
+
+
+def test_vat_pack_decision_criteria(packs):
+    policy = packs.load_pack("vat_invoice_eu", PACKS_DIR).decision_policy
+    assert policy.required_fields == tuple(VALID)
+    assert policy.reject_rules == ("vat_id_format", "vat_rate_allowed", "math_consistency")
+
+
+def test_without_a_decision_section_every_field_is_required_and_nothing_rejects(
+    packs, pack_copy
+):
+    edit_manifest(pack_copy, decision=None)
+    policy = packs.load_pack("vat_invoice_eu", pack_copy).decision_policy
+    assert set(policy.required_fields) == set(VALID)
+    assert policy.reject_rules == ()
+
+
+def test_decision_section_may_list_only_some_criteria(packs, pack_copy):
+    edit_manifest(pack_copy, decision={"reject_rules": ["math_consistency"]})
+    policy = packs.load_pack("vat_invoice_eu", pack_copy).decision_policy
+    assert set(policy.required_fields) == set(VALID)
+    assert policy.reject_rules == ("math_consistency",)
 
 
 def test_unsupported_schema_is_rejected_at_load(packs, pack_copy):

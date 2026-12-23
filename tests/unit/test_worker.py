@@ -9,8 +9,11 @@ conftest). Changed on purpose since v3, and said so in the tests concerned: the
 Bedrock request (LLM gateway, structured outputs, model alias "haiku", prompt
 from the pack), how malformed model answers are handled (strict schema
 validation), a few legacy quirks (dash in Swiss VAT IDs, ".PDF" in the
-invoice ID), and the VAT rates table, which now ships with the pack instead of
-being read from S3. The pack's own extractor ("claude_pdf") is covered in
+invoice ID), the VAT rates table, which now ships with the pack instead of
+being read from S3, and the record format (version 2): a decision (approved,
+review or rejected) with rule results and evidence, an expiry time, and no text
+from the document in Parquet. PASS/FAIL is kept, derived from the decision:
+only an approved document is PASS. The pack's own extractor ("claude_pdf") is covered in
 test_worker_claude_pdf.py.
 """
 
@@ -21,7 +24,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import ENV, FIXED_TIMESTAMP, answer_json
+from conftest import ENV, EXPECTED_EXPIRES_AT, FIXED_TIMESTAMP, answer_json, evidence_json
 
 GOLDEN_DIR = Path(__file__).resolve().parents[1] / "golden"
 TWO_MB = 2 * 1024 * 1024
@@ -59,6 +62,24 @@ def stored_item(fakes):
     return fakes.table.put_item.call_args.kwargs["Item"]
 
 
+# Rule results of VALID_IT, as stored in the "checks" column.
+VALID_CHECKS = json.dumps([
+    {"rule": "vat_id_format", "outcome": "passed", "reasons": [],
+     "inputs": {"fields": {"supplier_vat_id": "IT01234567890", "country": "IT"},
+                "reference": []}},
+    {"rule": "vat_rate_allowed", "outcome": "passed", "reasons": [],
+     "inputs": {"fields": {"country": "IT", "vat_rate": 0.22},
+                "reference": ["allowed_vat_rates"]}},
+    {"rule": "math_consistency", "outcome": "passed", "reasons": [],
+     "inputs": {"fields": {"net_total": 100.0, "vat_rate": 0.22, "vat_amount": 22.0,
+                           "total_amount": 122.0},
+                "reference": []}},
+])
+
+# Kept in DynamoDB only.
+DYNAMODB_ONLY = ("ocr_text", "evidence", "expires_at")
+
+
 def expected_record(fakes, invoice_id="INV-1001", **fields):
     """The result record as the handler builds it before storage."""
     record = {
@@ -74,9 +95,23 @@ def expected_record(fakes, invoice_id="INV-1001", **fields):
         "reason": "Passed",
         "ocr_text": "\n".join(fakes.ocr_lines)[:3000],
         "timestamp": FIXED_TIMESTAMP,
+        "record_version": 2,
+        "pack": "vat_invoice_eu",
+        "decision": "approved",
+        "checks": VALID_CHECKS,
+        "evidence": evidence_json(VALID_IT),
+        "expires_at": EXPECTED_EXPIRES_AT,
     }
     record.update(fields)
     return record
+
+
+def parquet_row(record):
+    return {k: v for k, v in record.items() if k not in DYNAMODB_ONLY}
+
+
+def without(item, *keys):
+    return {k: v for k, v in item.items() if k not in keys}
 
 
 def as_dynamo(record):
@@ -103,9 +138,10 @@ def test_valid_invoice_passes_and_is_stored_everywhere(pipeline):
     record = expected_record(fakes)
     assert stored_item(fakes) == as_dynamo(record)
 
-    # Parquet: one row, same values as the record, uploaded under the prefix.
+    # Parquet: one row, same values as the record without the text from the
+    # document and the expiry, uploaded under the prefix.
     assert len(fakes.parquet_tables) == 1
-    assert fakes.parquet_tables[0].to_pylist() == [record]
+    assert fakes.parquet_tables[0].to_pylist() == [parquet_row(record)]
     upload = fakes.s3.upload_fileobj.call_args
     assert upload.args[1:] == (ENV["PARQUET_BUCKET"], "processed/parquet/INV-1001.parquet")
     assert fakes.tmp_files == {}  # temporary file removed
@@ -115,7 +151,9 @@ def test_valid_invoice_passes_and_is_stored_everywhere(pipeline):
     fakes.http.request.assert_not_called()
 
 
-def test_parquet_schema_is_unchanged(pipeline):
+def test_parquet_schema_v2_has_no_document_text(pipeline):
+    """Changed on purpose: ocr_text is no longer in Parquet; decision, rule results,
+    pack and record version are added. Evidence quotes stay in DynamoDB only."""
     fakes = pipeline.fakes
     fakes.model_text = model_answer()
 
@@ -133,8 +171,11 @@ def test_parquet_schema_is_unchanged(pipeline):
         ("supplier_vat_id", "string"),
         ("status", "string"),
         ("reason", "string"),
-        ("ocr_text", "string"),
         ("timestamp", "string"),
+        ("record_version", "int64"),
+        ("pack", "string"),
+        ("decision", "string"),
+        ("checks", "string"),
     ]
 
 
@@ -250,8 +291,8 @@ def test_swiss_invoice_with_che_country_is_normalised_to_ch(pipeline):
 
     pipeline.handler(s3_event(), None)
 
-    assert stored_item(fakes) == as_dynamo(
-        expected_record(
+    assert without(stored_item(fakes), "checks", "evidence") == as_dynamo(
+        without(expected_record(
             fakes,
             supplier_vat_id="CHE-123.456.789 MWST",
             country="CH",
@@ -260,7 +301,7 @@ def test_swiss_invoice_with_che_country_is_normalised_to_ch(pipeline):
             vat_amount=16.2,
             total_amount=216.2,
             currency="CHF",
-        )
+        ), "checks", "evidence")
     )
 
 
@@ -287,39 +328,56 @@ def test_swiss_vat_id_without_dash_passes(pipeline):
 # --- validation failures --------------------------------------------------------
 
 
+MISSING_VAT_ID_REVIEW = (
+    "Missing VAT ID; math_consistency skipped: an earlier check failed; "
+    "Missing value: supplier_vat_id"
+)
+
+
 @pytest.mark.parametrize(
-    "overrides, reason",
+    "overrides, decision, reason",
     [
-        ({"supplier_vat_id": "IT123"}, "Invalid VAT ID format for IT"),
-        ({"supplier_vat_id": None}, "Missing VAT ID"),
-        ({"supplier_vat_id": ""}, "Missing VAT ID"),
+        ({"supplier_vat_id": "IT123"}, "rejected", "Invalid VAT ID format for IT"),
+        ({"supplier_vat_id": None}, "review", MISSING_VAT_ID_REVIEW),
+        ({"supplier_vat_id": ""}, "review", MISSING_VAT_ID_REVIEW),
         (
             {"supplier_vat_id": "US123456", "country": "US"},
-            "Country code 'US' not supported",
+            "review",
+            "vat_rate_allowed skipped: Country code 'US' not supported",
         ),
         (
             {"vat_rate": 0.19, "vat_amount": 19.0, "total_amount": 119.0},
+            "rejected",
             "Invalid VAT rate 0.19 for country IT",
         ),
         (
             {"supplier_vat_id": "IT123", "vat_rate": 0.19},
+            "rejected",
             "Invalid VAT ID format for IT; Invalid VAT rate 0.19 for country IT",
         ),
         (
             {"supplier_vat_id": "DE123456789"},
+            "rejected",
             "Invalid VAT ID format for IT",
         ),
         (
             {"country": "it"},
-            "Country code 'it' not supported",
+            "review",
+            "vat_rate_allowed skipped: Country code 'it' not supported",
         ),
         (
             {"country": None},
-            "Invalid VAT ID format for None; Country code 'None' not supported",
+            "review",
+            "Invalid VAT ID format for None; vat_rate_allowed skipped: country is missing; "
+            "math_consistency skipped: an earlier check failed; Missing value: country",
         ),
     ],
 )
-def test_rule_failures_give_fail_with_reason(pipeline, overrides, reason):
+def test_rule_failures_give_fail_with_decision_and_reason(pipeline, overrides, decision, reason):
+    """Changed on purpose: every failure is still FAIL, but the record now says
+    whether the document is rejected (a failed check on values with evidence)
+    or needs review (a missing value, an unsupported country), with all the
+    reasons. An unsupported country was a failed check; it is now skipped."""
     fakes = pipeline.fakes
     fakes.model_text = model_answer(**overrides)
 
@@ -327,6 +385,7 @@ def test_rule_failures_give_fail_with_reason(pipeline, overrides, reason):
 
     item = stored_item(fakes)
     assert item["status"] == "FAIL"
+    assert item["decision"] == decision
     assert item["reason"] == reason
 
 
@@ -349,6 +408,7 @@ def test_all_three_math_checks_fail_with_their_reasons(pipeline):
 
     item = stored_item(fakes)
     assert item["status"] == "FAIL"
+    assert item["decision"] == "rejected"
     assert item["reason"] == (
         "Math Fail: Net * Rate (22.0) != VAT (20.0); "
         "Math Fail: Net + VAT (120.0) != Total (125.0); "
@@ -374,14 +434,21 @@ def test_math_is_not_checked_after_a_rule_failure(pipeline):
     assert stored_item(fakes)["reason"] == "Invalid VAT ID format for IT"
 
 
-def test_math_is_skipped_when_a_number_is_missing(pipeline):
+def test_math_is_skipped_when_a_number_is_missing_and_goes_to_review(pipeline):
+    """Changed on purpose: v3 passed an invoice without a total (math skipped).
+    A missing required value now sends the document to review."""
     fakes = pipeline.fakes
     fakes.model_text = model_answer(total_amount=None)
 
     pipeline.handler(s3_event(), None)
 
     item = stored_item(fakes)
-    assert item["status"] == "PASS"
+    assert item["status"] == "FAIL"
+    assert item["decision"] == "review"
+    assert item["reason"] == (
+        "math_consistency skipped: net, VAT rate, VAT or total is missing; "
+        "Missing value: total_amount"
+    )
     assert "total_amount" not in item  # None values are not written to DynamoDB
     assert fakes.parquet_tables[0].to_pylist()[0]["total_amount"] is None
 
@@ -439,6 +506,9 @@ def _assert_ai_failure_record(fakes):
             supplier_vat_id="N/A",
             status="FAIL",
             reason="AI Extraction Failed",
+            decision="review",
+            checks="[]",
+            evidence="{}",
         )
     )
 
@@ -582,7 +652,7 @@ def test_slack_message_is_sent_when_configured(make_pipeline, monkeypatch):
         "POST",
         fakes.slack_url,
         body=json.dumps(
-            {"text": "Invoice INV-1001 | IT | FAIL | Invalid VAT rate 0.19 for country IT"}
+            {"text": "Invoice INV-1001 | IT | rejected | Invalid VAT rate 0.19 for country IT"}
         ).encode(),
         headers={"Content-Type": "application/json"},
     )
@@ -597,7 +667,7 @@ def test_slack_message_after_ai_failure_uses_raw_country(make_pipeline, monkeypa
     pipeline.handler(s3_event(), None)
 
     sent = json.loads(fakes.http.request.call_args.kwargs["body"])
-    assert sent == {"text": "Invoice INV-1001 | None | FAIL | AI Extraction Failed"}
+    assert sent == {"text": "Invoice INV-1001 | None | review | AI Extraction Failed"}
 
 
 def test_slack_errors_do_not_stop_processing(make_pipeline, monkeypatch):

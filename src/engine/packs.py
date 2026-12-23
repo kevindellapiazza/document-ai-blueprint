@@ -4,7 +4,8 @@ A pack folder holds everything that is specific to one use case:
 
     packs/<name>/
       pack.yaml        extractor, model alias, prompt and schema files,
-                       reference tables, preprocessing steps, rules (in order)
+                       reference tables, preprocessing steps, rules (in order),
+                       decision criteria
       schema.json      fields to extract (JSON Schema, structured-output subset);
                        the engine adds the request for evidence around it
       prompt.md        instructions for Claude
@@ -32,6 +33,7 @@ import yaml
 from pydantic import BaseModel
 
 from engine import evidence, schema_model
+from engine.decision import DecisionPolicy
 from engine.extract.base import PREPROCESSING_STEPS, ExtractionTask, PreprocessingStep
 from engine.extract.registry import EXTRACTOR_NAMES
 
@@ -39,7 +41,7 @@ from engine.extract.registry import EXTRACTOR_NAMES
 DEFAULT_PACKS_DIR = Path(__file__).resolve().parents[2] / "packs"
 
 REQUIRED_KEYS = {"name", "extractor", "model_alias", "system_prompt", "rules"}
-OPTIONAL_KEYS = {"description", "prompt", "schema", "reference", "preprocessing"}
+OPTIONAL_KEYS = {"description", "prompt", "schema", "reference", "preprocessing", "decision"}
 PACK_NAME_PATTERN = re.compile(r"^[a-z][a-z0-9_]*$")
 
 
@@ -48,6 +50,7 @@ class PackError(ValueError):
 
 
 RULE_KEYS = {"check", "fields", "reference"}
+DECISION_KEYS = {"required_fields", "reject_rules"}
 
 
 @dataclass(frozen=True)
@@ -103,6 +106,7 @@ class Pack:
     answer_model: type[BaseModel]  # fields + evidence, as sent to the model
     rules: tuple[Rule, ...]
     reference: Mapping[str, list[dict]]
+    decision_policy: DecisionPolicy
     preprocessing: tuple[PreprocessingStep, ...] = ()
     normalizer: Callable[[dict], dict] | None = None
     rules_module: ModuleType | None = None  # the pack's rules.py, once loaded
@@ -172,6 +176,9 @@ def load_pack(name: str, root: Path | None = None) -> Pack:
     rules, normalizer, module = _load_rules(
         name, path, manifest["rules"], set(schema["properties"]), set(reference), fail
     )
+    policy = _decision_policy(
+        manifest.get("decision"), list(schema["properties"]), manifest["rules"], fail
+    )
 
     return Pack(
         name=name,
@@ -187,6 +194,7 @@ def load_pack(name: str, root: Path | None = None) -> Pack:
         answer_model=answer_model,
         rules=rules,
         reference=reference,
+        decision_policy=policy,
         preprocessing=preprocessing,
         normalizer=normalizer,
         rules_module=module,
@@ -300,6 +308,27 @@ def _rule(rule_name: str, entry, field_names, table_names, fail) -> Rule:
     if missing_tables:
         fail(f"{what}: reference tables {missing_tables} are not in pack.yaml")
     return Rule(rule_name, entry["check"], fields, reference)
+
+
+def _decision_policy(entry, field_names: list, rule_names: list, fail) -> DecisionPolicy:
+    """The decision section of pack.yaml. Missing: every field is required and no
+    rule can reject, so the pack can only approve or send to review."""
+    if entry is None:
+        return DecisionPolicy(required_fields=tuple(field_names))
+    if not isinstance(entry, dict):
+        fail("decision must be a mapping with required_fields and reject_rules")
+    unknown = set(entry) - DECISION_KEYS
+    if unknown:
+        fail(f"decision has unknown keys {sorted(unknown)}")
+    required = _names(entry.get("required_fields", field_names), "decision: required_fields", fail)
+    reject = _names(entry.get("reject_rules", []), "decision: reject_rules", fail)
+    missing_fields = [f for f in required if f not in field_names]
+    if missing_fields:
+        fail(f"decision: required_fields {missing_fields} are not in schema.json")
+    missing_rules = [r for r in reject if r not in rule_names]
+    if missing_rules:
+        fail(f"decision: reject_rules {missing_rules} are not in the rules list")
+    return DecisionPolicy(required_fields=required, reject_rules=reject)
 
 
 def _names(value, what: str, fail) -> tuple[str, ...]:

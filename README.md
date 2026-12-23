@@ -71,7 +71,7 @@ The data is organized in three layers, following the Medallion Architecture appr
     * **Deterministic checks:** Python code verifies the fields (see "AI reliability" below).
 
 3.  **Storage and state:**
-    * The result (`PASS` or `FAIL`, with the reasons) is saved to **Amazon DynamoDB**.
+    * The result (`PASS` or `FAIL`, with the reasons; in v4 also the decision `approved`, `review` or `rejected`) is saved to **Amazon DynamoDB**.
     * The structured data is also saved as **Parquet** in a separate analytics bucket.
     * A short status message is sent to **Slack**, if Slack is configured.
 
@@ -101,9 +101,9 @@ What happens to an invoice, step by step:
 
 * **Region:** the stack runs in `eu-central-1` (Frankfurt). Bedrock is called through an EU cross-region inference profile. AWS documents that requests to an inference profile tied to a geography, such as the EU, [stay within that geography](https://docs.aws.amazon.com/bedrock/latest/userguide/geographic-cross-region-inference.html), so a request can be processed in another EU region.
 * **Model provider:** according to the [Amazon Bedrock documentation](https://docs.aws.amazon.com/bedrock/latest/userguide/data-protection.html), model providers do not have access to customer prompts and completions.
-* **Storage:** uploaded PDFs are deleted from S3 automatically after 30 days (configurable); old object versions after 7 more days. The extracted fields, the result and the first 3,000 characters of the document text are stored in DynamoDB and, as Parquet, in S3.
+* **Storage:** uploaded PDFs are deleted from S3 automatically after 30 days (configurable); old object versions after 7 more days. DynamoDB holds the extracted fields, the result, the check results, the evidence (page and a quote of at most 200 characters per field) and, with Textract, the first 3,000 characters of the document text. DynamoDB deletes each record automatically once it is older than the same retention period, usually within a few days of expiry; point-in-time recovery backups can still restore it for up to 35 days. The Parquet files in S3 keep the fields, the decision and the check results, without any text copied from the document.
 * **Encryption:** both S3 buckets use server-side encryption with S3-managed keys (SSE-S3, AES-256). DynamoDB encrypts data at rest by default. All calls to AWS services use TLS.
-* **Leaving AWS:** the Slack message contains the invoice ID, country, status and reason. The alert email contains the invoice ID and the failure reason.
+* **Leaving AWS:** the Slack message contains the invoice ID, country, decision and reason. The alert email contains the invoice ID and the failure reason. Neither contains evidence quotes or document text, and neither do the logs.
 * **Network:** the Lambda functions call AWS services through their public HTTPS endpoints.
 
 ### Private networking (AWS PrivateLink): ready to add, off on purpose
@@ -128,7 +128,7 @@ The model's output is never trusted on its own. After extraction, Python code ap
 2.  **Allowed VAT rate:** the rate must be in the table of allowed rates for that country ([`packs/vat_invoice_eu/reference/allowed-vat-rates.csv`](packs/vat_invoice_eu/reference/allowed-vat-rates.csv)).
 3.  **Math checks** (0.05 tolerance for rounding): net × rate = VAT, net + VAT = total, total − VAT = net.
 
-If any check fails, or if the model's answer cannot be read, the status becomes `FAIL` and the invoice goes to a person by email. Files over 2 MB or that are not PDFs are skipped and only logged. The system flags problems; it does not replace human review.
+If any check fails, or if the model's answer cannot be read, the status becomes `FAIL` and the invoice goes to a person by email. In v4 the status comes from a decision: `approved` only when every field has a value and evidence and every check passed; `rejected` when a check fails on values the model has shown in the document; `review` in every other case. Only `approved` gives `PASS`. Files over 2 MB or that are not PDFs are skipped and only logged. The system flags problems; it does not replace human review.
 
 ---
 
@@ -265,7 +265,9 @@ First v4 engine parts (tested with faked AWS services; not yet deployed or measu
 -   **Extraction Lambda timeout raised to 240 seconds,** to cover the model call retries.
 -   **Use-case packs:** the prompt, the fields to extract, the checks and the VAT rates table moved from the engine into `packs/vat_invoice_eu/`. The pack is checked when it loads (unknown extractor, missing file, unsupported schema construct), and every model answer is validated against the pack schema before the checks run. Small fixes on the way: dashes in VAT IDs are ignored by the format check (for Swiss IDs such as `CHE-123.456.789`), the Swiss example in the prompt uses today's 8.1% rate, and `.PDF` is removed from the invoice ID in any letter case.
 -   **Explainable checks:** each check declares the fields and reference tables it uses, and the pack is rejected at load if a name does not exist. Every check gives a result with its outcome (passed, failed or skipped), the reasons and the data it used. The stored reason text and the order of the checks did not change.
--   **Evidence for every field:** the model returns, next to each value, the page and a short quote from the document, so a person can check a value without searching the PDF. The engine adds this request around the pack schema; pack authors do not write it. The stored record does not include checks and evidence yet; it will change in one step, when the automatic decision and the cost per document are added.
+-   **Evidence for every field:** the model returns, next to each value, the page and a short quote from the document, so a person can check a value without searching the PDF. The engine adds this request around the pack schema; pack authors do not write it. The stored record keeps the page and quote; the values are stored once, in the field columns.
+-   **Automatic decision:** every document is `approved`, `review` or `rejected`, with criteria set in the pack (fields that need a value and evidence, checks that may reject). When in doubt, the document goes to review, never to approved. Changed on purpose: an invoice with a missing field, which v3 could pass when the math check was skipped, now goes to review; an unsupported country is out of scope (review) instead of a failed check.
+-   **Record format version 2:** the DynamoDB record adds the decision, the check results, the evidence, the pack name, a version number and an expiry time; `status` (`PASS` only when approved) and `reason` stay for the alerts and the current console. The Parquet files add the decision and the check results and no longer contain the document text (after the next crawler run, `ocr_text` reads as empty for new files). Details in "Data handling".
 -   **Schema limits checked at load:** a pack whose schema has more values with alternative types or optional fields than structured outputs accept in one request (16 and 24) is rejected with the list of fields. Guide for pack authors: [`packs/README.md`](packs/README.md).
 
 ---

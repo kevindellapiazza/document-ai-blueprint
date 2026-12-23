@@ -8,10 +8,12 @@ Runs the pipeline for one uploaded document, driven by the configured pack
    the answer is validated against the pack's schema.json and carries evidence
    (page and short quote) for every field.
 3. Checks: the pack's named rules, in the order of pack.yaml, one result each.
-4. Storage: DynamoDB, Parquet on S3, optional Slack message.
+4. Decision: approved, review or rejected, with the pack's criteria.
+5. Storage: DynamoDB (with an expiry time, see DOCUMENT_RETENTION_DAYS),
+   Parquet on S3 without text from the document, optional Slack message.
 
-The stored record still has the invoice fields of v3; it becomes generic when
-the record format is reworked.
+The stored record still has the invoice fields of v3 as columns; it becomes
+generic with the second pack.
 """
 
 import datetime
@@ -19,21 +21,31 @@ import json
 import logging
 import os
 import re
+import time
+from dataclasses import asdict
 from functools import cache
 
 from engine import notify, store
 from engine.config import config_dir, get_settings
+from engine.decision import APPROVED, decide
 from engine.extract.base import ExtractionError, SourceDocument, preprocess
 from engine.extract.registry import get_extractor
 from engine.ingestion import MAX_FILE_SIZE_BYTES, is_valid_pdf
 from engine.llm_gateway import LlmGateway
-from engine.packs import failure_reasons, load_pack
+from engine.packs import load_pack
 from engine.schema_model import FieldValidationError
 
 # === Logging ===
 logger = logging.getLogger()
 logger.setLevel(logging.INFO)
 
+# Version of the stored record. 2: decision, rule results, evidence, pack, expiry.
+RECORD_VERSION = 2
+
+# Numbers stored when the extraction failed (as in v3).
+FAILED_EXTRACTION_NUMBERS = {
+    "vat_rate": 0.0, "vat_amount": 0.0, "net_total": 0.0, "total_amount": 0.0,
+}
 
 
 @cache
@@ -75,72 +87,33 @@ def lambda_handler(event, context):
 
     # 1-2. Extraction. Errors while reading the document (S3, OCR) are raised;
     # a failed model step or an answer that does not match the pack schema is
-    # recorded as "AI Extraction Failed".
+    # a failed extraction (fields None), which goes to review.
     doc = preprocess(SourceDocument(bucket=bucket, key=key), pack.preprocessing)
-    extracted = None
-    try:
-        result = extractor.extract(doc, pack.task)
-        full_text = result.text or ""
-        extracted, evidence = pack.read_answer(result.fields)
-        with_page = sum(1 for e in evidence.values() if e["page"] is not None)
-        logger.info(f"Evidence: page found for {with_page} of {len(evidence)} fields")
-    except ExtractionError as e:
-        logger.error(f"AI Extraction Failed: {e}")
-        full_text = e.text or ""
-    except FieldValidationError as e:
-        logger.error(f"AI Extraction Failed: {e}")
+    fields, evidence, full_text = _extract(pack, extractor, doc)
 
-    # Variables initialization
-    country = None
-    vat_rate = 0.0
-    vat_amount = 0.0
-    net_total = 0.0
-    total_gross = 0.0
-    currency_symbol = None
-    vid = None
-    reasons = []
-    status = "PASS"
-
-    if extracted:
-        logger.info(f"✅ AI Data: {extracted}")
-        country = extracted.get("country")
-        vat_rate = extracted.get("vat_rate")
-        vat_amount = extracted.get("vat_amount")
-        net_total = extracted.get("net_total")
-        currency_symbol = extracted.get("currency")
-        vid = extracted.get("supplier_vat_id")
-        total_gross = extracted.get("total_amount")
-    else:
-        logger.warning("⚠️ AI Extraction failed or returned None.")
-        status = "FAIL"
-        reasons.append("AI Extraction Failed")
-
-    # 3. Checks: the pack's rules, in order.
-    if status != "FAIL":
-        results = pack.run_rules(extracted)
-        # Rule names and outcomes only: no document values in the logs.
+    # 3. Checks: the pack's rules, in order. Rule names and outcomes only in the
+    # logs: no document values.
+    results = pack.run_rules(fields) if fields is not None else []
+    if results:
         logger.info("Checks: " + ", ".join(f"{r.rule}={r.outcome}" for r in results))
-        reasons = failure_reasons(results)
-        if reasons:
-            status = "FAIL"
+    outcome = decide(pack.decision_policy, fields, evidence, results)
+    logger.info(f"Decision: {outcome.outcome}. Reasons: {list(outcome.reasons)}")
 
-    logger.info(f"Validation: {status}. Reason: {reasons}")
-
-    # 4. Store Results
+    # 4. Store results
     result_item = {
-        'invoice_id': invoice_id,
-        'country': country or "N/A",
-        'vat_rate': vat_rate,
-        'vat_amount': vat_amount,
-        'net_total': net_total,
-        'total_amount': total_gross,
-        'currency': currency_symbol or "N/A",
-        'supplier_vat_id': vid or "N/A",
-        'status': status,
-        'reason': "; ".join(reasons) or "Passed",
-        'ocr_text': full_text[:3000],  # Truncate for DynamoDB limits
-        'timestamp': datetime.datetime.utcnow().isoformat(),
+        "invoice_id": invoice_id,
+        **_invoice_columns(fields),
+        **_decision_columns(outcome),
+        "ocr_text": full_text[:3000],  # Truncate for DynamoDB limits
+        "timestamp": datetime.datetime.utcnow().isoformat(),
+        "record_version": RECORD_VERSION,
+        "pack": pack.name,
+        "decision": outcome.outcome,
+        "checks": json.dumps([asdict(r) for r in results], ensure_ascii=False),
+        "evidence": json.dumps(_page_and_quote(evidence), ensure_ascii=False),
+        "expires_at": int(time.time()) + get_settings().document_retention_days * 86400,
     }
+    country = (fields or {}).get("country")
 
     try:
         # Save to DynamoDB
@@ -151,7 +124,7 @@ def lambda_handler(event, context):
 
         # Notify Slack
         notify.send_slack_notification(
-            f"Invoice {invoice_id} | {country} | {status} | {result_item['reason']}"
+            f"Invoice {invoice_id} | {country} | {outcome.outcome} | {result_item['reason']}"
         )
 
     except Exception as e:
@@ -159,3 +132,49 @@ def lambda_handler(event, context):
         raise
 
     return {'statusCode': 200, 'body': json.dumps('Validation complete')}
+
+
+def _extract(pack, extractor, doc):
+    """(fields, evidence, document text); fields is None when the extraction failed."""
+    try:
+        result = extractor.extract(doc, pack.task)
+    except ExtractionError as e:
+        logger.error(f"AI Extraction Failed: {e}")
+        return None, {}, e.text or ""
+    try:
+        fields, evidence = pack.read_answer(result.fields)
+    except FieldValidationError as e:
+        logger.error(f"AI Extraction Failed: {e}")
+        return None, {}, result.text or ""
+    with_page = sum(1 for e in evidence.values() if e["page"] is not None)
+    logger.info(f"Evidence: page found for {with_page} of {len(evidence)} fields")
+    return fields, evidence, result.text or ""
+
+
+def _invoice_columns(fields):
+    """The invoice fields as stored since v3: text "N/A" when missing, numbers 0.0
+    when the extraction failed."""
+    f = fields if fields is not None else FAILED_EXTRACTION_NUMBERS
+    return {
+        "country": f.get("country") or "N/A",
+        "vat_rate": f.get("vat_rate"),
+        "vat_amount": f.get("vat_amount"),
+        "net_total": f.get("net_total"),
+        "total_amount": f.get("total_amount"),
+        "currency": f.get("currency") or "N/A",
+        "supplier_vat_id": f.get("supplier_vat_id") or "N/A",
+    }
+
+
+def _decision_columns(outcome):
+    """status and reason, kept for the email alerts and the v1 console:
+    PASS only when approved."""
+    return {
+        "status": "PASS" if outcome.outcome == APPROVED else "FAIL",
+        "reason": "; ".join(outcome.reasons) or "Passed",
+    }
+
+
+def _page_and_quote(evidence):
+    """Evidence without the values, which are already in the record."""
+    return {name: {"page": e["page"], "quote": e["quote"]} for name, e in evidence.items()}

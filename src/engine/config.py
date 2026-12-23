@@ -24,6 +24,9 @@ class Settings:
     # Pack to run (folder name under PACKS_DIR). The pack chooses the extractor,
     # the model alias, the prompt, the schema and the checks.
     pack: str
+    # Days after which uploaded documents are deleted. The stored record (which
+    # holds quotes from the document) expires after the same period.
+    document_retention_days: int
 
 
 @cache
@@ -36,6 +39,7 @@ def get_settings() -> Settings:
         parquet_prefix=env["PARQUET_PREFIX"],
         slack_parameter_name=env.get("SLACK_PARAMETER_NAME", ""),
         pack=env["PACK"],
+        document_retention_days=int(env["DOCUMENT_RETENTION_DAYS"]),
     )
 
 

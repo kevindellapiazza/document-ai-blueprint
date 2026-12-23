@@ -37,7 +37,8 @@ def normalize(fields: dict) -> dict:
 
 def validate_vat_format(vid, country) -> bool:
     """Check the VAT ID against the national format. Countries without a known
-    format are accepted here (vat_rate_allowed rejects unsupported countries)."""
+    format are accepted here (vat_rate_allowed skips unsupported countries, so the
+    invoice goes to review)."""
     if not vid or not country:
         return False
     pattern = VAT_PATTERNS.get(country.upper())
@@ -64,11 +65,15 @@ def vat_id_format(fields, ctx) -> list[str]:
     return []
 
 
-def vat_rate_allowed(fields, ctx) -> list[str]:
+def vat_rate_allowed(fields, ctx):
+    """The rate must be one of the country's rates. Skipped when the country is
+    missing or not covered by the table: out of scope is not the same as wrong."""
     country, rate = fields.get("country"), fields.get("vat_rate")
     rates = allowed_rates(ctx.reference["allowed_vat_rates"])
+    if not country:
+        return ctx.skip("country is missing")
     if country not in rates:
-        return [f"Country code '{country}' not supported"]
+        return ctx.skip(f"Country code '{country}' not supported")
     if rate not in rates[country]:
         return [f"Invalid VAT rate {rate} for country {country}"]
     return []

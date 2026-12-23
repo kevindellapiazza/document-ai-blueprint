@@ -6,7 +6,8 @@ A pack holds everything that is specific to one use case. The engine in
 ```
 packs/<name>/
   pack.yaml        extractor, model alias, system prompt, file names,
-                   reference tables, preprocessing steps, rules (in order)
+                   reference tables, preprocessing steps, rules (in order),
+                   decision criteria
   schema.json      the fields to extract
   prompt.md        instructions and examples for the model
   rules.py         the checks, and an optional normalize()
@@ -87,3 +88,32 @@ Each check gives one result: the outcome (`passed`, `failed` or `skipped`), the
 reasons and the data used.
 
 `rules.py` imports nothing from the engine.
+
+## Decision: `pack.yaml`
+
+The engine gives every document one decision: `approved`, `review` or
+`rejected`. It approves on its own only when everything is safe; when in doubt,
+a person reviews the document. The pack sets the criteria:
+
+```yaml
+decision:
+  required_fields: [supplier_vat_id, vat_rate]   # need a value and evidence
+  reject_rules: [vat_rate_allowed]               # may reject the document
+```
+
+The engine checks these cases in order. The first one that matches gives the decision:
+
+1. The extraction failed (model error, or an answer that does not match the
+   schema): `review`.
+2. A check in `reject_rules` failed, and every field it read has a value, a page
+   and a quote: `rejected`.
+3. Any other failed check, a skipped check, or a required field without a value
+   or without evidence: `review`.
+4. Otherwise: `approved`.
+
+Without a `decision` section, every field in `schema.json` is required and no
+check can reject. A check that does not apply to a document should return
+`ctx.skip("why")`: the document then goes to review instead of being rejected.
+List a check in `reject_rules` only when its failure, on values the model has
+shown in the document, really means the document is wrong. A check that declares
+no fields has no evidence to look at, so in `reject_rules` its failure always rejects.

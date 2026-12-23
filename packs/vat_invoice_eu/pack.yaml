@@ -35,3 +35,21 @@ rules:
   - vat_id_format
   - vat_rate_allowed
   - math_consistency
+
+# How the engine decides: approved, review or rejected. A document is approved
+# only when every required field has a value and evidence (page and quote) and
+# every check passed. A failed check in reject_rules rejects the document when
+# all the fields it used have evidence; anything else in doubt goes to review.
+decision:
+  required_fields:
+    - supplier_vat_id
+    - vat_rate
+    - vat_amount
+    - net_total
+    - total_amount
+    - currency
+    - country
+  reject_rules:
+    - vat_id_format
+    - vat_rate_allowed
+    - math_consistency
