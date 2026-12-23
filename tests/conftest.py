@@ -8,6 +8,7 @@ pipeline does with a given OCR text and a given model answer.
 import importlib
 import io
 import json
+import shutil
 import sys
 import types
 from pathlib import Path
@@ -16,19 +17,15 @@ from unittest import mock
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-RATES_CSV = REPO_ROOT / "packs" / "vat_invoice_eu" / "reference" / "allowed-vat-rates.csv"
+PACKS_DIR = REPO_ROOT / "packs"
 
 ENV = {
     "AWS_REGION": "eu-central-1",
     "AWS_DEFAULT_REGION": "eu-central-1",
     "AWS_ACCESS_KEY_ID": "testing",
     "AWS_SECRET_ACCESS_KEY": "testing",
-    # The characterization tests describe the Textract path; tests of the default
-    # "claude_pdf" path set EXTRACTOR themselves.
-    "EXTRACTOR": "textract_claude",
+    "PACK": "vat_invoice_eu",
     "STATUS_TABLE_NAME": "test-status-table",
-    "CONFIG_BUCKET": "test-config-bucket",
-    "CONFIG_FILE_KEY": "config/allowed-vat-rates.csv",
     "PARQUET_BUCKET": "test-config-bucket",
     "PARQUET_PREFIX": "processed/parquet/",
     # Safety net: a client the harness forgets to fake fails fast and offline,
@@ -54,7 +51,6 @@ class FakeAws:
         self.ocr_lines = ["Invoice INV-1001", "Total 122.00 EUR"]
         self.model_text = "{}"
         self.slack_url = "https://hooks.slack.test/T000/B000/XXXX"
-        self.rates_csv = RATES_CSV.read_bytes()
 
         self.s3 = mock.Mock(name="s3")
         self.s3.get_object.side_effect = self._get_object
@@ -78,8 +74,6 @@ class FakeAws:
     def _get_object(self, Bucket, Key, Range=None):
         if Range is not None:
             return {"Body": io.BytesIO(self.pdf_header)}
-        if Key == ENV["CONFIG_FILE_KEY"]:
-            return {"Body": io.BytesIO(self.rates_csv)}
         return {"Body": io.BytesIO(self.pdf_bytes)}  # the uploaded document
 
     def _detect_document_text(self, Document):
@@ -121,12 +115,18 @@ class FakeAws:
 class Pipeline:
     """What the tests drive: the handler plus the pure helpers."""
 
-    def __init__(self, fakes, handler, validate_vat_format, load_allowed_rates, is_valid_pdf):
+    def __init__(self, fakes, handler, pack, is_valid_pdf):
         self.fakes = fakes
         self.handler = handler
-        self.validate_vat_format = validate_vat_format
-        self.load_allowed_rates = load_allowed_rates
+        self.pack = pack
+        self.rules = pack.rules_module  # the pack's rules.py
         self.is_valid_pdf = is_valid_pdf
+
+    def validate_vat_format(self, vid, country):
+        return self.rules.validate_vat_format(vid, country)
+
+    def load_allowed_rates(self):
+        return self.rules.allowed_rates(self.pack.reference["allowed_vat_rates"])
 
 
 def _fresh_engine():
@@ -140,8 +140,7 @@ def _fresh_engine():
         "worker": importlib.import_module("engine.worker"),
         "store": importlib.import_module("engine.store"),
         "notify": importlib.import_module("engine.notify"),
-        "rules": importlib.import_module("engine.validate.rules"),
-        "reference": importlib.import_module("engine.validate.reference"),
+        "packs": importlib.import_module("engine.packs"),
         "ingestion": importlib.import_module("engine.ingestion"),
     }
 
@@ -175,20 +174,39 @@ def _load_pipeline(monkeypatch, fakes):
     return Pipeline(
         fakes=fakes,
         handler=m["worker"].lambda_handler,
-        validate_vat_format=m["rules"].validate_vat_format,
-        load_allowed_rates=m["reference"].load_allowed_rates,
+        pack=m["packs"].load_pack(ENV["PACK"]),
         is_valid_pdf=m["ingestion"].is_valid_pdf,
     )
 
 
+def textract_packs_dir(tmp_path):
+    """A copy of the repository packs where vat_invoice_eu uses "textract_claude".
+
+    The characterization tests describe the Textract path of v3; tests of the
+    pack's own extractor ("claude_pdf") use the repository packs directly.
+    """
+    target = tmp_path / "packs"
+    shutil.copytree(PACKS_DIR, target, ignore=shutil.ignore_patterns("__pycache__"))
+    manifest = target / "vat_invoice_eu" / "pack.yaml"
+    text = manifest.read_text(encoding="utf-8")
+    assert "\nextractor: claude_pdf\n" in text
+    manifest.write_text(
+        text.replace("\nextractor: claude_pdf\n", "\nextractor: textract_claude\n"),
+        encoding="utf-8",
+    )
+    return target
+
+
 @pytest.fixture
-def aws_env(monkeypatch):
+def aws_env(monkeypatch, tmp_path):
     """Environment of the deployed Lambda, with dummy credentials and no profile."""
     monkeypatch.delenv("AWS_PROFILE", raising=False)
     monkeypatch.delenv("SLACK_PARAMETER_NAME", raising=False)
     monkeypatch.delenv("ENGINE_CONFIG_DIR", raising=False)  # always the repo's config/
     for name, value in ENV.items():
         monkeypatch.setenv(name, value)
+    # Characterization tests run the Textract path (see textract_packs_dir).
+    monkeypatch.setenv("PACKS_DIR", str(textract_packs_dir(tmp_path)))
 
 
 @pytest.fixture

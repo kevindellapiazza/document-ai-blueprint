@@ -201,7 +201,7 @@ The infrastructure is defined in `infra/template.yaml` and deployed as one stack
     sam deploy --config-env dev
     ```
     Bucket names are built from the stack name, account and region. Email alerts and Slack are optional: to turn them on, pass `--parameter-overrides Env=dev Pack=vat_invoice_eu` followed by `AlertEmailFrom=... AlertEmailTo=...` (a verified SES identity) and/or `SlackWebhookParameterName=...` (an SSM SecureString). Repeat `Env` and `Pack`: overrides on the command line replace the ones in `samconfig.toml`.
-4.  **Upload the VAT rates table** [`packs/vat_invoice_eu/reference/allowed-vat-rates.csv`](packs/vat_invoice_eu/reference/allowed-vat-rates.csv) to the config bucket at the key `config/allowed-vat-rates.csv`.
+    The VAT rates table ships with the pack (a Lambda layer), so there is nothing to upload after the deploy.
 
 ---
 
@@ -239,10 +239,9 @@ The infrastructure is defined in `infra/template.yaml` and deployed as one stack
 
 ## Configuration
 
-The allowed VAT rates per country are in:
-[`packs/vat_invoice_eu/reference/allowed-vat-rates.csv`](packs/vat_invoice_eu/reference/allowed-vat-rates.csv)
+Everything specific to the VAT invoice use case is in the pack folder [`packs/vat_invoice_eu/`](packs/vat_invoice_eu/): which extractor and model to use, the prompt, the fields to extract (`schema.json`), the checks (`rules.py`) and the table of allowed VAT rates per country ([`reference/allowed-vat-rates.csv`](packs/vat_invoice_eu/reference/allowed-vat-rates.csv)).
 
-The Lambda reads this file from S3, so the rates can be changed without changing the code.
+The pack ships as a Lambda layer, apart from the engine code. To change a rate, edit the CSV and deploy again: the change is reviewed in git like code, and no file has to be uploaded by hand.
 
 ---
 
@@ -261,9 +260,10 @@ Cost and security clean-up, before the v4 work starts:
 First v4 engine parts (tested with faked AWS services; not yet deployed or measured on real invoices):
 
 -   **One gateway for every model call:** model names live only in `config/models.yaml`, behind aliases (`haiku`, `sonnet`). Calls use structured outputs, so a complete answer is JSON in the requested shape (a cut-off or refused answer is reported as an error), and every call reports its token usage.
--   **Two interchangeable extractors with the same output:** `claude_pdf` (default), where Claude reads the PDF directly, and `textract_claude`, where Amazon Textract reads the text first. The template parameter `Extractor` selects one. With `claude_pdf` there is no OCR text, so the `ocr_text` field of the stored record is empty.
+-   **Two interchangeable extractors with the same output:** `claude_pdf` (default), where Claude reads the PDF directly, and `textract_claude`, where Amazon Textract reads the text first. The pack selects one. With `claude_pdf` there is no OCR text, so the `ocr_text` field of the stored record is empty.
 -   **Default model Claude Haiku 5.5** (EU inference profile); Claude Haiku 4.5 stays available as an alias for comparison.
 -   **Extraction Lambda timeout raised to 240 seconds,** to cover the model call retries.
+-   **Use-case packs:** the prompt, the fields to extract, the checks and the VAT rates table moved from the engine into `packs/vat_invoice_eu/`. The pack is checked when it loads (unknown extractor, missing file, unsupported schema construct), and every model answer is validated against the pack schema before the checks run. Small fixes on the way: dashes in VAT IDs are ignored by the format check (for Swiss IDs such as `CHE-123.456.789`), the Swiss example in the prompt uses today's 8.1% rate, and `.PDF` is removed from the invoice ID in any letter case.
 
 ---
 

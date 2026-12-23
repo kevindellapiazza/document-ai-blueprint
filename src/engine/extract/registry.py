@@ -1,12 +1,8 @@
-"""Extractors by name. Each use case picks one; "claude_pdf" is the default.
-
-Today the choice comes from the EXTRACTOR setting of the Lambda; it moves into
-the use-case configuration when packs are loaded.
-"""
+"""Extractors by name. Each pack picks one in pack.yaml; "claude_pdf" is the default."""
 
 from typing import TYPE_CHECKING
 
-if TYPE_CHECKING:  # avoid an import cycle: the settings import this module
+if TYPE_CHECKING:  # the extractors are imported only when one is requested
     from engine.llm_gateway import LlmGateway
 
 DEFAULT_EXTRACTOR = "claude_pdf"
@@ -28,8 +24,8 @@ def check_extractor_name(name: str) -> str:
 def get_extractor(name: str, gateway: "LlmGateway"):
     """Return the extractor called `name`, wired to the gateway."""
     check_extractor_name(name)
-    # Imported here so that importing the registry (for example from the settings)
-    # does not pull in the extractors and their dependencies.
+    # Imported here so that importing the registry (for example from the pack
+    # loader) does not pull in the extractors and their dependencies.
     if name == "claude_pdf":
         from engine.extract.claude_pdf import ClaudePdfExtractor
 

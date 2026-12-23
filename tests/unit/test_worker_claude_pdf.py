@@ -1,4 +1,4 @@
-"""The extraction Lambda with the default extractor, "claude_pdf".
+"""The extraction Lambda with the vat_invoice_eu pack as shipped ("claude_pdf").
 
 Claude reads the PDF directly, so Textract is never called and the stored record
 has an empty ocr_text. Everything after extraction (checks, DynamoDB, Parquet,
@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import ENV, FIXED_TIMESTAMP
+from conftest import FIXED_TIMESTAMP, PACKS_DIR
 
 GOLDEN_DIR = Path(__file__).resolve().parents[1] / "golden"
 HAIKU_PROFILE_ID = "eu.anthropic.claude-haiku-5-5"
@@ -68,13 +68,13 @@ def document_reads(fakes):
     """Full-object reads of the uploaded document (not the PDF signature check)."""
     return [
         c.kwargs for c in fakes.s3.get_object.call_args_list
-        if "Range" not in c.kwargs and c.kwargs["Key"] != ENV["CONFIG_FILE_KEY"]
+        if "Range" not in c.kwargs
     ]
 
 
 @pytest.fixture
 def pipeline(make_pipeline, monkeypatch):
-    monkeypatch.delenv("EXTRACTOR")  # unset: the default extractor applies
+    monkeypatch.setenv("PACKS_DIR", str(PACKS_DIR))  # the repository packs, unchanged
     return make_pipeline()
 
 
@@ -164,24 +164,18 @@ def test_document_read_error_is_raised_and_nothing_is_stored(pipeline):
     fakes.table.put_item.assert_not_called()
 
 
-def test_empty_extractor_setting_means_the_default(make_pipeline, monkeypatch):
-    monkeypatch.setenv("EXTRACTOR", "")
-    pipeline = make_pipeline()
-    fakes = pipeline.fakes
-    fakes.model_text = json.dumps(VALID_IT)
-
-    pipeline.handler(s3_event(), None)
-
-    fakes.textract.detect_document_text.assert_not_called()
-    assert stored_item(fakes)["status"] == "PASS"
-
-
-def test_unknown_extractor_fails_before_any_aws_call(make_pipeline, monkeypatch):
-    monkeypatch.setenv("EXTRACTOR", "bda")
-    pipeline = make_pipeline()
+def test_broken_pack_fails_before_any_aws_call(make_pipeline, monkeypatch, tmp_path):
+    (tmp_path / "vat_invoice_eu").mkdir()
+    (tmp_path / "vat_invoice_eu" / "pack.yaml").write_text(
+        "name: vat_invoice_eu\nextractor: bda\nmodel_alias: haiku\n"
+        "system_prompt: x\nrules: []\n",
+        encoding="utf-8",
+    )
+    pipeline = make_pipeline()  # helpers come from the repository pack
+    monkeypatch.setenv("PACKS_DIR", str(tmp_path))  # the handler loads the broken one
     fakes = pipeline.fakes
 
-    with pytest.raises(ValueError, match="unknown extractor 'bda'"):
+    with pytest.raises(ValueError, match="extractor must be one of"):
         pipeline.handler(s3_event(), None)
 
     fakes.s3.get_object.assert_not_called()

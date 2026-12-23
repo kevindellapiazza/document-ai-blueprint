@@ -23,7 +23,7 @@ FIELDS = {
 @pytest.fixture
 def m(aws_env):
     """Engine modules, imported fresh (other tests drop them from sys.modules)."""
-    names = ["base", "registry", "claude_pdf", "textract_claude", "invoice_task"]
+    names = ["base", "registry", "claude_pdf", "textract_claude"]
     mods = {n: importlib.import_module(f"engine.extract.{n}") for n in names}
     mods["gw"] = importlib.import_module("engine.llm_gateway")
     return mods
@@ -213,17 +213,3 @@ def test_textract_claude_lets_ocr_errors_through(m, gateway, task, textract):
     with pytest.raises(RuntimeError, match="textract down"):
         m["textract_claude"].TextractClaudeExtractor(gateway).extract(doc(m), task)
     gateway.extract.assert_not_called()
-
-
-# --- invoice task -----------------------------------------------------------------------
-
-
-def test_invoice_schema_meets_structured_output_rules(m):
-    task = m["invoice_task"].INVOICE_TASK
-    schema = task.schema
-
-    assert task.model_alias == "haiku"
-    assert schema["additionalProperties"] is False
-    assert set(schema["required"]) == set(schema["properties"]) == set(FIELDS)
-    for prop in schema["properties"].values():
-        assert {"type": "null"} in prop["anyOf"]  # every field may be missing

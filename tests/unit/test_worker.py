@@ -4,14 +4,16 @@ They record what the pipeline does today for a given OCR text and a given
 model answer: status, reasons, the stored record, the Parquet row, the Slack
 message and the Bedrock request. A restructure must keep every one of them green.
 
-They run with the "textract_claude" extractor (set in conftest). The move to the
-LLM gateway changed, on purpose, the Bedrock request (structured outputs, model
-alias "haiku") and how malformed model answers are handled; the tests below that
-pin those points say so. The default "claude_pdf" path is covered in
+They run the vat_invoice_eu pack with the "textract_claude" extractor (set in
+conftest). Changed on purpose since v3, and said so in the tests concerned: the
+Bedrock request (LLM gateway, structured outputs, model alias "haiku", prompt
+from the pack), how malformed model answers are handled (strict schema
+validation), a few legacy quirks (dash in Swiss VAT IDs, ".PDF" in the
+invoice ID), and the VAT rates table, which now ships with the pack instead of
+being read from S3. The pack's own extractor ("claude_pdf") is covered in
 test_worker_claude_pdf.py.
 """
 
-import io
 import json
 import os
 from decimal import Decimal
@@ -205,16 +207,16 @@ def test_model_answer_inside_fence_without_language_tag_fails(pipeline):
     assert stored_item(fakes)["reason"] == "AI Extraction Failed"
 
 
-def test_model_answer_with_numbers_as_strings_fails_the_rate_check(pipeline):
+def test_model_answer_with_numbers_as_strings_fails_the_extraction(pipeline):
+    """Changed on purpose: v3 kept "0.22" as text and failed the rate check. The
+    answer is now validated strictly against the pack schema, so a number
+    written as text makes the extraction unusable."""
     fakes = pipeline.fakes
     fakes.model_text = model_answer(vat_rate="0.22")
 
     pipeline.handler(s3_event(), None)
 
-    item = stored_item(fakes)
-    assert item["status"] == "FAIL"
-    assert item["reason"] == "Invalid VAT rate 0.22 for country IT"
-    assert item["vat_rate"] == "0.22"
+    _assert_ai_failure_record(fakes)
 
 
 def test_model_answer_that_is_a_json_list_fails_the_invoice(pipeline):
@@ -230,6 +232,9 @@ def test_model_answer_that_is_a_json_list_fails_the_invoice(pipeline):
 
 
 def test_swiss_invoice_with_che_country_is_normalised_to_ch(pipeline):
+    """Changed on purpose: dashes are now removed before the VAT ID format check,
+    so "CHE-123.456.789 MWST" is valid (v3 rejected it). The stored ID is kept
+    as extracted."""
     fakes = pipeline.fakes
     fakes.model_text = model_answer(
         supplier_vat_id="CHE-123.456.789 MWST",
@@ -253,8 +258,6 @@ def test_swiss_invoice_with_che_country_is_normalised_to_ch(pipeline):
             vat_amount=16.2,
             total_amount=216.2,
             currency="CHF",
-            status="FAIL",
-            reason="Invalid VAT ID format for CH",
         )
     )
 
@@ -381,15 +384,17 @@ def test_math_is_skipped_when_a_number_is_missing(pipeline):
     assert fakes.parquet_tables[0].to_pylist()[0]["total_amount"] is None
 
 
-def test_only_lower_case_pdf_extension_is_removed_from_invoice_id(pipeline):
+def test_pdf_extension_is_removed_from_invoice_id_in_any_letter_case(pipeline):
+    """Changed on purpose: v3 removed only a lower-case ".pdf" (anywhere in the
+    name); now only the trailing extension is removed, in any letter case."""
     fakes = pipeline.fakes
     fakes.model_text = model_answer()
 
     pipeline.handler(s3_event(key="raw/INV-1.PDF"), None)
 
-    assert stored_item(fakes)["invoice_id"] == "INV-1.PDF"
+    assert stored_item(fakes)["invoice_id"] == "INV-1"
     upload = fakes.s3.upload_fileobj.call_args
-    assert upload.args[2] == "processed/parquet/INV-1.PDF.parquet"
+    assert upload.args[2] == "processed/parquet/INV-1.parquet"
 
 
 def test_object_key_is_used_as_received_without_url_decoding(pipeline):
@@ -541,20 +546,19 @@ def test_parquet_upload_error_is_logged_and_processing_continues(make_pipeline, 
     fakes.http.request.assert_called_once()
 
 
-def test_rates_table_error_is_raised(pipeline):
+def test_missing_rates_table_fails_before_any_aws_call(pipeline):
+    """Changed on purpose: the rates table ships with the pack instead of being
+    read from S3. A missing table now stops the pack from loading, before any
+    AWS call (v3 failed after OCR and the model call)."""
     fakes = pipeline.fakes
-    fakes.model_text = model_answer()
+    rates = pipeline.pack.path / "reference" / "allowed-vat-rates.csv"
+    rates.unlink()
 
-    def get_object(Bucket, Key, Range=None):
-        if Range is not None:
-            return {"Body": io.BytesIO(b"%PDF-")}
-        raise RuntimeError("no such key")
-
-    fakes.s3.get_object.side_effect = get_object
-
-    with pytest.raises(RuntimeError, match="no such key"):
+    with pytest.raises(ValueError, match="allowed-vat-rates.csv"):
         pipeline.handler(s3_event(), None)
 
+    fakes.s3.get_object.assert_not_called()
+    fakes.textract.detect_document_text.assert_not_called()
     fakes.table.put_item.assert_not_called()
 
 
@@ -607,7 +611,9 @@ def test_slack_errors_do_not_stop_processing(make_pipeline, monkeypatch):
     fakes.http.request.assert_not_called()
 
 
-def test_rates_table_and_slack_url_are_read_once_per_container(make_pipeline, monkeypatch):
+def test_rates_table_is_not_read_from_s3_and_slack_url_is_read_once(make_pipeline, monkeypatch):
+    """Changed on purpose: the rates table comes from the pack, so no S3 read at all
+    (v3 read it once per container). The Slack URL is still read once."""
     monkeypatch.setenv("SLACK_PARAMETER_NAME", "/docai/dev/slack-webhook")
     pipeline = make_pipeline()
     fakes = pipeline.fakes
@@ -616,13 +622,9 @@ def test_rates_table_and_slack_url_are_read_once_per_container(make_pipeline, mo
     pipeline.handler(s3_event(key="raw/A.pdf"), None)
     pipeline.handler(s3_event(key="raw/B.pdf"), None)
 
-    rates_reads = [
+    full_reads = [
         c for c in fakes.s3.get_object.call_args_list if "Range" not in c.kwargs
     ]
-    assert len(rates_reads) == 1
-    assert rates_reads[0].kwargs == {
-        "Bucket": ENV["CONFIG_BUCKET"],
-        "Key": ENV["CONFIG_FILE_KEY"],
-    }
+    assert full_reads == []
     assert fakes.ssm.get_parameter.call_count == 1
     assert fakes.http.request.call_count == 2

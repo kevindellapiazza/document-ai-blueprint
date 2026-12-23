@@ -73,9 +73,12 @@ class Extractor(Protocol):
 
 # A preprocessing step takes a document and returns a new one (for example rotated
 # pages, a photo converted to PDF, or a compressed file). Steps are optional and
-# configured per use case; none are defined today, and they are added only when the
-# evaluation results show they improve extraction.
+# chosen per use case by name (pack.yaml "preprocessing"); none are defined today,
+# and they are added only when the evaluation results show they improve extraction.
 PreprocessingStep = Callable[[SourceDocument], SourceDocument]
+
+# Available steps, by name.
+PREPROCESSING_STEPS: dict[str, PreprocessingStep] = {}
 
 
 def preprocess(doc: SourceDocument, steps: Iterable[PreprocessingStep] = ()) -> SourceDocument:

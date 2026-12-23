@@ -5,8 +5,6 @@ from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
 
-from engine.extract.registry import DEFAULT_EXTRACTOR, check_extractor_name
-
 # Repository config/ folder, used when ENGINE_CONFIG_DIR is not set (tests, local runs).
 DEFAULT_CONFIG_DIR = Path(__file__).resolve().parents[2] / "config"
 
@@ -18,15 +16,14 @@ class Settings:
     # settings: they live in config/models.yaml, behind aliases.
     bedrock_region: str
     status_table_name: str
-    config_bucket: str
-    config_file_key: str
     parquet_bucket: str
     parquet_prefix: str
     # Optional: SSM Parameter Store SecureString holding the Slack webhook URL.
     # Empty means Slack notifications are off.
     slack_parameter_name: str
-    # Extractor name ("claude_pdf" or "textract_claude"). Empty or unset means the default.
-    extractor: str
+    # Pack to run (folder name under PACKS_DIR). The pack chooses the extractor,
+    # the model alias, the prompt, the schema and the checks.
+    pack: str
 
 
 @cache
@@ -35,12 +32,10 @@ def get_settings() -> Settings:
     return Settings(
         bedrock_region=env["AWS_REGION"],
         status_table_name=env["STATUS_TABLE_NAME"],
-        config_bucket=env["CONFIG_BUCKET"],
-        config_file_key=env["CONFIG_FILE_KEY"],
         parquet_bucket=env["PARQUET_BUCKET"],
         parquet_prefix=env["PARQUET_PREFIX"],
         slack_parameter_name=env.get("SLACK_PARAMETER_NAME", ""),
-        extractor=check_extractor_name(env.get("EXTRACTOR") or DEFAULT_EXTRACTOR),
+        pack=env["PACK"],
     )
 
 

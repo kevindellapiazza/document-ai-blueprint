@@ -1,5 +1,6 @@
-"""Characterization tests for the deterministic helpers: VAT ID format,
-allowed rates table and PDF header check."""
+"""Characterization tests for the deterministic helpers: VAT ID format and
+allowed rates table (now in the vat_invoice_eu pack's rules.py), and the PDF
+header check."""
 
 import io
 
@@ -21,6 +22,7 @@ import pytest
         ("CHE123456789MWST", "CH"),
         ("CHE 123.456.789 TVA", "CH"),
         ("CHE123456789IVA", "CH"),
+        ("CHE-123.456.789", "CH"),  # dashes removed since v4 (v3 rejected it)
         ("BE0123456789", "BE"),
     ],
 )
@@ -36,7 +38,6 @@ def test_valid_vat_ids(pipeline, vat_id, country):
         ("DE12345678", "DE"),
         ("FR1234567890", "FR"),
         ("ES1234567", "ES"),
-        ("CHE-123.456.789", "CH"),  # dash is not removed
         ("CHE123456789VAT", "CH"),
         ("BE123456789", "BE"),
         ("DE123456789", "IT"),  # right format, wrong country
@@ -67,8 +68,8 @@ def test_allowed_rates_table(pipeline):
 
 
 def test_allowed_rates_country_is_upper_cased(pipeline):
-    pipeline.fakes.rates_csv = b"country,rate\nit,0.22\n"
-    assert pipeline.load_allowed_rates() == {"IT": [0.22]}
+    rows = [{"country": "it", "rate": "0.22"}]
+    assert pipeline.rules.allowed_rates(rows) == {"IT": [0.22]}
 
 
 def test_pdf_header_check(pipeline):

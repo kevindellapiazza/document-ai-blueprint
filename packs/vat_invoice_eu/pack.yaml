@@ -1,0 +1,37 @@
+# Pack: EU VAT invoices.
+# Everything that is specific to this use case lives in this folder; the engine
+# in src/engine/ is the same for every pack.
+
+name: vat_invoice_eu
+description: >
+  Supplier invoices from Italy, Germany, France, Spain, Switzerland and Belgium:
+  extract seven VAT fields and check them against national rules.
+
+# How fields are extracted: claude_pdf (Claude reads the PDF) or textract_claude
+# (Amazon Textract reads the text, then Claude extracts the fields).
+extractor: claude_pdf
+
+# Model alias from config/models.yaml.
+model_alias: haiku
+
+# Optional preprocessing steps run before extraction, by name. None for now: steps
+# are added only when the evaluation results show they improve extraction.
+preprocessing: []
+
+system_prompt: >-
+  You are a professional financial auditor.
+  You output only raw JSON blocks based on the examples provided.
+
+# Files in this folder.
+prompt: prompt.md
+schema: schema.json
+
+# Reference tables (CSV with a header row), by name, used by the rules.
+reference:
+  allowed_vat_rates: reference/allowed-vat-rates.csv
+
+# Checks from rules.py, run in this order.
+rules:
+  - vat_id_format
+  - vat_rate_allowed
+  - math_consistency

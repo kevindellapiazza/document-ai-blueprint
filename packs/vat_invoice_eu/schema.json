@@ -1,0 +1,22 @@
+{
+  "type": "object",
+  "properties": {
+    "supplier_vat_id": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+    "vat_rate": {"anyOf": [{"type": "number"}, {"type": "null"}]},
+    "vat_amount": {"anyOf": [{"type": "number"}, {"type": "null"}]},
+    "net_total": {"anyOf": [{"type": "number"}, {"type": "null"}]},
+    "total_amount": {"anyOf": [{"type": "number"}, {"type": "null"}]},
+    "currency": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+    "country": {"anyOf": [{"type": "string"}, {"type": "null"}]}
+  },
+  "required": [
+    "supplier_vat_id",
+    "vat_rate",
+    "vat_amount",
+    "net_total",
+    "total_amount",
+    "currency",
+    "country"
+  ],
+  "additionalProperties": false
+}

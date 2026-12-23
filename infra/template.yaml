@@ -14,7 +14,9 @@ Parameters:
 
   Pack:
     Type: String
-    Description: Pack name, used in tags.
+    Description: >
+      Pack the extraction Lambda runs (a folder of packs/, shipped in the packs layer).
+      Also used in tags.
     Default: vat_invoice_eu
 
   DocumentRetentionDays:
@@ -52,25 +54,12 @@ Parameters:
     Description: The S3 prefix for storing analytics-ready Parquet files.
     Default: data/athena_output/
 
-  AllowedRatesFileKey:
-    Type: String
-    Description: The full S3 key for the allowed VAT rates configuration file.
-    Default: config/allowed-vat-rates.csv
-
   BedrockModelId:
     Type: String
     Description: >
       Bedrock foundation model ID the extraction Lambda may invoke (IAM only). Must match
       the model of the "haiku" alias in config/models.yaml, which selects the model.
     Default: anthropic.claude-haiku-5-5
-
-  Extractor:
-    Type: String
-    Description: >
-      How fields are extracted. claude_pdf - Claude reads the PDF directly (default).
-      textract_claude - Amazon Textract reads the text, then Claude extracts the fields.
-    Default: claude_pdf
-    AllowedValues: [claude_pdf, textract_claude]
 
   BedrockInferenceProfilePrefix:
     Type: String
@@ -185,12 +174,24 @@ Resources:
         - {Key: env, Value: !Ref Env}
         - {Key: pack, Value: !Ref Pack}
 
+  # Use-case packs (packs/<name>/: pack.yaml, schema, prompt, rules, reference
+  # tables), shipped apart from the engine code. Layers have no idle cost.
+  PacksLayer:
+    Type: AWS::Serverless::LayerVersion
+    Properties:
+      LayerName: !Sub "${AWS::StackName}-packs"
+      Description: Use-case packs for the Document AI Blueprint engine.
+      ContentUri: ../packs/
+      CompatibleRuntimes: [python3.12]
+      RetentionPolicy: Delete
+
   VcmTextractLambda:
     Type: AWS::Serverless::Function
     Properties:
       FunctionName: !Sub "${AWS::StackName}-extract"
       CodeUri: ../src/
       Handler: engine.worker.lambda_handler
+      Layers: [!Ref PacksLayer]
       MemorySize: 512
       # Sized for the model call retries: up to 3 attempts of 5 s connect + 50 s read,
       # plus backoff (about 175 s), and the S3, Textract, DynamoDB and Slack calls.
@@ -202,11 +203,11 @@ Resources:
         Variables:
           STATUS_TABLE_NAME: !Ref InvoiceStatusTable
           SLACK_PARAMETER_NAME: !Ref SlackWebhookParameterName
-          CONFIG_BUCKET: !Sub "${AWS::StackName}-config-${AWS::AccountId}-${AWS::Region}"
-          CONFIG_FILE_KEY: !Ref AllowedRatesFileKey
           PARQUET_BUCKET: !Sub "${AWS::StackName}-config-${AWS::AccountId}-${AWS::Region}"
           PARQUET_PREFIX: !Ref ParquetOutputPrefix
-          EXTRACTOR: !Ref Extractor
+          PACK: !Ref Pack
+          # The packs layer is extracted to /opt.
+          PACKS_DIR: /opt
       Policies:
         # 1. Read uploaded documents, write results.
         - S3ReadPolicy:
@@ -216,12 +217,11 @@ Resources:
           - Effect: Allow
             Action: [textract:DetectDocumentText]
             Resource: "*"
-        # 2. Config CSV (read) and Parquet output (write).
+        # 2. Parquet output (write). Reference tables ship with the pack, not in S3.
         - Statement:
           - Effect: Allow
-            Action: [s3:GetObject, s3:PutObject]
+            Action: [s3:PutObject]
             Resource:
-              - !Sub "arn:aws:s3:::${AWS::StackName}-config-${AWS::AccountId}-${AWS::Region}/${AllowedRatesFileKey}"
               - !Sub "arn:aws:s3:::${AWS::StackName}-config-${AWS::AccountId}-${AWS::Region}/${ParquetOutputPrefix}*"
         # 3. Bedrock: only the configured model, only through the EU inference profile.
         #    The profile routes to EU regions, so the foundation model is allowed in any

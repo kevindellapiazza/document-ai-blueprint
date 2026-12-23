@@ -1,54 +1,63 @@
 """
 Document AI Blueprint - extraction worker (Lambda entry point).
 
-Runs the pipeline for one uploaded document:
+Runs the pipeline for one uploaded document, driven by the configured pack
+(PACK, loaded from PACKS_DIR):
 1. Input checks: size limit and PDF signature.
-2. Extraction: the configured extractor ("claude_pdf" by default, or
-   "textract_claude") returns the invoice fields through the LLM gateway.
-3. Guardrail Layer: Deterministic math & regex validation.
+2. Extraction: the pack's extractor returns the fields through the LLM gateway;
+   the answer is validated against the pack's schema.json.
+3. Checks: the pack's named rules, in the order of pack.yaml.
 4. Storage: DynamoDB, Parquet on S3, optional Slack message.
+
+The stored record still has the invoice fields of v3; it becomes generic when
+the record format is reworked.
 """
 
 import datetime
 import json
 import logging
 import os
+import re
 from functools import cache
 
 from engine import notify, store
 from engine.config import config_dir, get_settings
 from engine.extract.base import ExtractionError, SourceDocument, preprocess
-from engine.extract.invoice_task import INVOICE_TASK
 from engine.extract.registry import get_extractor
 from engine.ingestion import MAX_FILE_SIZE_BYTES, is_valid_pdf
 from engine.llm_gateway import LlmGateway
-from engine.validate.reference import load_allowed_rates
-from engine.validate.rules import check_invoice
+from engine.packs import load_pack
+from engine.schema_model import FieldValidationError
 
 # === Logging ===
 logger = logging.getLogger()
 logger.setLevel(logging.INFO)
 
-# Optional preprocessing steps for this use case. None today.
-PREPROCESSING_STEPS = ()
 
 
 @cache
-def _extractor():
-    """The configured extractor, built once per Lambda container."""
+def _pipeline():
+    """The configured pack and its extractor, loaded once per Lambda container."""
+    pack = load_pack(get_settings().pack)
     gateway = LlmGateway.from_config(config_dir())
-    gateway.model(INVOICE_TASK.model_alias)  # unknown alias: fail now, not on every invoice
-    return get_extractor(get_settings().extractor, gateway)
+    gateway.model(pack.model_alias)  # unknown alias: fail now, not on every document
+    return pack, get_extractor(pack.extractor, gateway)
+
+
+def document_id(key):
+    """File name without the .pdf extension (any letter case)."""
+    return re.sub(r"\.pdf$", "", os.path.basename(key), flags=re.IGNORECASE)
 
 
 def lambda_handler(event, context):
-    # Fail fast on a missing setting or a bad model config, before any AWS call or write.
+    # Fail fast on a missing setting, a broken pack or a bad model config,
+    # before any AWS call or write.
     get_settings()
-    extractor = _extractor()
+    pack, extractor = _pipeline()
 
     bucket = event['Records'][0]['s3']['bucket']['name']
     key = event['Records'][0]['s3']['object']['key']
-    invoice_id = os.path.basename(key).replace('.pdf', '')
+    invoice_id = document_id(key)
 
     # === SECURITY CHECK: Demo Mode Limit ===
     # If file > 2MB, block it to prevent cost abuse
@@ -64,16 +73,19 @@ def lambda_handler(event, context):
     logger.info(f"Processing {invoice_id} from s3://{bucket}/{key}")
 
     # 1-2. Extraction. Errors while reading the document (S3, OCR) are raised;
-    # a failed model step is recorded as "AI Extraction Failed".
-    doc = preprocess(SourceDocument(bucket=bucket, key=key), PREPROCESSING_STEPS)
+    # a failed model step or an answer that does not match the pack schema is
+    # recorded as "AI Extraction Failed".
+    doc = preprocess(SourceDocument(bucket=bucket, key=key), pack.preprocessing)
+    extracted = None
     try:
-        result = extractor.extract(doc, INVOICE_TASK)
-        extracted = result.fields
+        result = extractor.extract(doc, pack.task)
         full_text = result.text or ""
+        extracted = pack.normalize(pack.validate_fields(result.fields))
     except ExtractionError as e:
         logger.error(f"AI Extraction Failed: {e}")
-        extracted = None
         full_text = e.text or ""
+    except FieldValidationError as e:
+        logger.error(f"AI Extraction Failed: {e}")
 
     # Variables initialization
     country = None
@@ -89,8 +101,6 @@ def lambda_handler(event, context):
     if extracted:
         logger.info(f"✅ AI Data: {extracted}")
         country = extracted.get("country")
-        if country and country.upper() == 'CHE':
-            country = 'CH'
         vat_rate = extracted.get("vat_rate")
         vat_amount = extracted.get("vat_amount")
         net_total = extracted.get("net_total")
@@ -102,13 +112,9 @@ def lambda_handler(event, context):
         status = "FAIL"
         reasons.append("AI Extraction Failed")
 
-    # 3. Validation Logic (Deterministic Guardrails)
-    allowed_rates = load_allowed_rates()
-
+    # 3. Checks: the pack's rules, in order.
     if status != "FAIL":
-        reasons = check_invoice(
-            vid, country, vat_rate, vat_amount, net_total, total_gross, allowed_rates
-        )
+        reasons = pack.run_rules(extracted)
         if reasons:
             status = "FAIL"
 

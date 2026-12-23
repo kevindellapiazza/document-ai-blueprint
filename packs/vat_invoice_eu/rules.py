@@ -1,0 +1,101 @@
+"""Checks for EU VAT invoices, registered by name.
+
+The engine runs the rules listed in pack.yaml, in that order. Each rule takes
+the extracted fields and a context (reference tables, failures so far) and
+returns a list of failure reasons; an empty list means the check passed.
+
+This file is loaded by the engine from the pack folder; it imports nothing
+from the engine.
+"""
+
+import re
+
+# National VAT ID formats, after spaces, dots and dashes are removed.
+VAT_PATTERNS = {
+    "IT": r"^IT[0-9]{11}$",
+    "DE": r"^DE[0-9]{9}$",
+    "FR": r"^FR[A-Z0-9]{2}[0-9]{9}$",
+    "ES": r"^ES[A-Z0-9][0-9]{7}[A-Z0-9]$",
+    "CH": r"^CHE[0-9]{9}(MWST|TVA|IVA)?$",
+    "BE": r"^BE[0-9]{10}$",
+}
+
+# Amounts may differ by up to 5 cents because of rounding on the invoice.
+MATH_TOLERANCE = 0.05
+
+
+def normalize(fields: dict) -> dict:
+    """Clean up the extracted fields before the checks and before storage."""
+    country = fields.get("country")
+    # Swiss VAT IDs start with "CHE"; the country code is "CH".
+    if country and country.upper() == "CHE":
+        fields = {**fields, "country": "CH"}
+    return fields
+
+
+def validate_vat_format(vid, country) -> bool:
+    """Check the VAT ID against the national format. Countries without a known
+    format are accepted here (vat_rate_allowed rejects unsupported countries)."""
+    if not vid or not country:
+        return False
+    pattern = VAT_PATTERNS.get(country.upper())
+    if not pattern:
+        return True
+    clean_id = vid.replace(" ", "").replace(".", "").replace("-", "").upper()
+    return bool(re.match(pattern, clean_id))
+
+
+def allowed_rates(rows) -> dict[str, list[float]]:
+    """Turn the allowed_vat_rates table rows into {country: [rates]}."""
+    rates: dict[str, list[float]] = {}
+    for row in rows:
+        rates.setdefault(row["country"].upper(), []).append(float(row["rate"]))
+    return rates
+
+
+def vat_id_format(fields, ctx) -> list[str]:
+    vid, country = fields.get("supplier_vat_id"), fields.get("country")
+    if not vid:
+        return ["Missing VAT ID"]
+    if not validate_vat_format(vid, country):
+        return [f"Invalid VAT ID format for {country}"]
+    return []
+
+
+def vat_rate_allowed(fields, ctx) -> list[str]:
+    country, rate = fields.get("country"), fields.get("vat_rate")
+    rates = allowed_rates(ctx.reference["allowed_vat_rates"])
+    if country not in rates:
+        return [f"Country code '{country}' not supported"]
+    if rate not in rates[country]:
+        return [f"Invalid VAT rate {rate} for country {country}"]
+    return []
+
+
+def math_consistency(fields, ctx) -> list[str]:
+    """Net, VAT and total must add up. Runs only when the earlier checks passed
+    and all four numbers are present."""
+    net, rate = fields.get("net_total"), fields.get("vat_rate")
+    vat, total = fields.get("vat_amount"), fields.get("total_amount")
+    if ctx.failures or any(v is None for v in (net, rate, vat, total)):
+        return []
+
+    reasons = []
+    expected_vat = round(net * rate, 2)
+    if abs(expected_vat - vat) > MATH_TOLERANCE:
+        reasons.append(f"Math Fail: Net * Rate ({expected_vat}) != VAT ({vat})")
+    expected_total = round(net + vat, 2)
+    if abs(expected_total - total) > MATH_TOLERANCE:
+        reasons.append(f"Math Fail: Net + VAT ({expected_total}) != Total ({total})")
+    # Total - VAT must give back the net: no hidden fees.
+    expected_net = round(total - vat, 2)
+    if abs(expected_net - net) > MATH_TOLERANCE:
+        reasons.append(f"Math Fail: Total - VAT ({expected_net}) != Net ({net})")
+    return reasons
+
+
+RULES = {
+    "vat_id_format": vat_id_format,
+    "vat_rate_allowed": vat_rate_allowed,
+    "math_consistency": math_consistency,
+}
