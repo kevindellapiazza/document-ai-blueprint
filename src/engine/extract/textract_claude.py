@@ -22,8 +22,8 @@ logger = logging.getLogger(__name__)
 MAX_PROMPT_TEXT_CHARS = 15000
 
 
-def ocr_text(doc: SourceDocument) -> str:
-    """Return the document text, one Textract LINE block per line."""
+def ocr(doc: SourceDocument) -> tuple[str, int]:
+    """Return (document text, one Textract LINE block per line; pages billed)."""
     # DetectDocumentText because we only need raw text for the LLM.
     if doc.content is not None:
         document = {"Bytes": doc.content}  # rewritten by a preprocessing step
@@ -31,7 +31,9 @@ def ocr_text(doc: SourceDocument) -> str:
         document = {"S3Object": {"Bucket": doc.bucket, "Name": doc.key}}
     resp = aws.textract().detect_document_text(Document=document)
     lines = [b["Text"] for b in resp["Blocks"] if b["BlockType"] == "LINE"]
-    return "\n".join(lines)
+    # The synchronous API reads one page; a missing count is billed as one page.
+    pages = (resp.get("DocumentMetadata") or {}).get("Pages") or 1
+    return "\n".join(lines), pages
 
 
 def build_prompt(instructions: str, text: str) -> str:
@@ -49,7 +51,7 @@ class TextractClaudeExtractor:
 
     def extract(self, doc: SourceDocument, task: ExtractionTask) -> ExtractionResult:
         # OCR errors propagate: the document could not be read at all.
-        text = ocr_text(doc)
+        text, pages = ocr(doc)
         logger.info("Text extraction complete.")
         try:
             llm = self._gateway.extract(
@@ -59,5 +61,7 @@ class TextractClaudeExtractor:
                 schema=task.schema,
             )
         except Exception as e:
-            raise ExtractionError(f"model step failed: {e}", text=text) from e
-        return ExtractionResult(extractor=self.name, fields=llm.data, llm=llm, text=text)
+            raise ExtractionError.from_model_error(e, text=text, textract_pages=pages) from e
+        return ExtractionResult(
+            extractor=self.name, fields=llm.data, llm=llm, text=text, textract_pages=pages
+        )

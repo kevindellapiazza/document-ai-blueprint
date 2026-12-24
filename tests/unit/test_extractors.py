@@ -156,11 +156,23 @@ def test_claude_pdf_uses_preprocessed_bytes_without_reading_s3(m, gateway, task,
 
 
 def test_claude_pdf_wraps_model_errors(m, gateway, task, s3):
-    gateway.extract.side_effect = m["gw"].InvalidOutputError("not json")
+    error = m["gw"].InvalidOutputError("not json")
+    error.model_id = "anthropic.claude-haiku-5-5"
+    error.usage = m["gw"].Usage(input_tokens=1000, output_tokens=100)
+    gateway.extract.side_effect = error
 
     with pytest.raises(m["base"].ExtractionError) as err:
         m["claude_pdf"].ClaudePdfExtractor(gateway).extract(doc(m), task)
     assert err.value.text is None
+    # The tokens of the unusable answer are kept for the cost.
+    assert err.value.model_id == "anthropic.claude-haiku-5-5"
+    assert err.value.usage == m["gw"].Usage(input_tokens=1000, output_tokens=100)
+    assert err.value.textract_pages == 0
+
+
+def test_claude_pdf_bills_no_textract_pages(m, gateway, task, s3):
+    result = m["claude_pdf"].ClaudePdfExtractor(gateway).extract(doc(m), task)
+    assert result.textract_pages == 0
 
 
 def test_claude_pdf_lets_s3_errors_through(m, gateway, task, s3):
@@ -189,6 +201,16 @@ def test_textract_claude_sends_the_ocr_text(m, gateway, task, s3, textract):
     )
     assert "pdf_bytes" not in kwargs
     assert result.text == "Invoice 1\nTotal 122.00 EUR"
+    assert result.textract_pages == 1  # no page count in the answer: billed as one
+
+
+def test_textract_claude_reports_the_pages_textract_counted(m, gateway, task, textract):
+    textract.detect_document_text.return_value = {
+        "DocumentMetadata": {"Pages": 1},
+        "Blocks": [{"BlockType": "LINE", "Text": "Invoice 1"}],
+    }
+    result = m["textract_claude"].TextractClaudeExtractor(gateway).extract(doc(m), task)
+    assert result.textract_pages == 1
 
 
 def test_textract_claude_reads_preprocessed_bytes(m, gateway, task, textract):
@@ -205,6 +227,8 @@ def test_textract_claude_keeps_the_text_when_the_model_fails(m, gateway, task, t
     with pytest.raises(m["base"].ExtractionError) as err:
         m["textract_claude"].TextractClaudeExtractor(gateway).extract(doc(m), task)
     assert err.value.text == "Invoice 1\nTotal 122.00 EUR"
+    assert err.value.textract_pages == 1  # Textract was paid even though the model failed
+    assert err.value.usage is None  # no answer: no tokens known
 
 
 def test_textract_claude_lets_ocr_errors_through(m, gateway, task, textract):

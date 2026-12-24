@@ -31,7 +31,13 @@ ALLOWED_EFFORT = {"low", "medium", "high"}
 
 
 class LlmError(Exception):
-    """The model call did not produce usable data."""
+    """The model call did not produce usable data.
+
+    When the model answered (for example an answer cut at max_tokens), the gateway
+    sets model_id and usage, so the tokens are still counted in the cost."""
+
+    model_id: str | None = None
+    usage: "Usage | None" = None
 
 
 class ModelRefusedError(LlmError):
@@ -175,15 +181,20 @@ def build_request(
     return body
 
 
-def parse_response(payload: dict) -> tuple[dict, Usage, str]:
-    """Return (data, usage, stop_reason) from a decoded InvokeModel response body."""
+def read_usage(payload: dict) -> Usage:
+    """Token usage of a decoded InvokeModel response body (0 when missing)."""
     raw_usage = payload.get("usage") or {}
-    usage = Usage(
+    return Usage(
         input_tokens=raw_usage.get("input_tokens") or 0,
         output_tokens=raw_usage.get("output_tokens") or 0,
         cache_read_input_tokens=raw_usage.get("cache_read_input_tokens") or 0,
         cache_creation_input_tokens=raw_usage.get("cache_creation_input_tokens") or 0,
     )
+
+
+def parse_response(payload: dict) -> tuple[dict, Usage, str]:
+    """Return (data, usage, stop_reason) from a decoded InvokeModel response body."""
+    usage = read_usage(payload)
     stop_reason = payload.get("stop_reason") or ""
 
     if stop_reason == "refusal":
@@ -253,7 +264,12 @@ class LlmGateway:
         )
         latency_ms = int((time.monotonic() - started) * 1000)
         payload = json.loads(response["body"].read())
-        data, usage, stop_reason = parse_response(payload)
+        try:
+            data, usage, stop_reason = parse_response(payload)
+        except LlmError as e:
+            e.model_id = model.model_id
+            e.usage = read_usage(payload)
+            raise
 
         # Metadata only: no document content in logs.
         logger.info(

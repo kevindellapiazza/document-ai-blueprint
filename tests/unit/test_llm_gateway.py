@@ -275,9 +275,13 @@ def test_missing_usage_fields_count_as_zero():
 def test_unusable_answers_raise_clear_errors(payload, error, message):
     gateway = gw.LlmGateway.from_config(CONFIG_DIR, client=fake_client(payload))
 
-    with pytest.raises(error, match=message):
+    with pytest.raises(error, match=message) as err:
         gateway.extract("haiku", system="s", prompt="p", schema=SCHEMA)
     assert issubclass(error, gw.LlmError)
+    # The model answered: its tokens are kept for the cost per document.
+    assert err.value.model_id == "anthropic.claude-haiku-5-5"
+    expected = gw.read_usage(payload)
+    assert err.value.usage == expected
 
 
 def test_bedrock_errors_are_raised_unchanged_after_botocore_retries():

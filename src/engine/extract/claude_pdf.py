@@ -33,5 +33,5 @@ class ClaudePdfExtractor:
                 pdf_bytes=pdf_bytes,
             )
         except Exception as e:
-            raise ExtractionError(f"model step failed: {e}") from e
+            raise ExtractionError.from_model_error(e) from e
         return ExtractionResult(extractor=self.name, fields=llm.data, llm=llm, text=None)

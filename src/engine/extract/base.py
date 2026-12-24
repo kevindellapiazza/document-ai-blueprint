@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from typing import Protocol
 
 from engine import aws
-from engine.llm_gateway import LlmResult
+from engine.llm_gateway import LlmResult, Usage
 
 
 @dataclass(frozen=True)
@@ -50,14 +50,40 @@ class ExtractionResult:
     fields: dict
     llm: LlmResult  # model, token usage and latency of the Claude call
     text: str | None = None  # raw document text, when the extractor reads it (OCR)
+    textract_pages: int = 0  # pages billed by Textract, for the cost per document
 
 
 class ExtractionError(Exception):
-    """The model step failed. Carries the document text when it was already read."""
+    """The model step failed. Carries the document text when it was already read,
+    and what was already used (Textract pages; model and tokens when the model
+    answered), so the cost of a failed document is still counted."""
 
-    def __init__(self, message: str, text: str | None = None):
+    def __init__(
+        self,
+        message: str,
+        text: str | None = None,
+        *,
+        textract_pages: int = 0,
+        model_id: str | None = None,
+        usage: Usage | None = None,
+    ):
         super().__init__(message)
         self.text = text
+        self.textract_pages = textract_pages
+        self.model_id = model_id
+        self.usage = usage
+
+    @classmethod
+    def from_model_error(cls, error: Exception, text: str | None = None,
+                         textract_pages: int = 0) -> "ExtractionError":
+        """Wrap a failed model call, keeping the tokens of an unusable answer."""
+        return cls(
+            f"model step failed: {error}",
+            text=text,
+            textract_pages=textract_pages,
+            model_id=getattr(error, "model_id", None),
+            usage=getattr(error, "usage", None),
+        )
 
 
 class Extractor(Protocol):

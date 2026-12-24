@@ -1,4 +1,5 @@
-# Model prices used to compute the cost of each document.
+# Prices used to compute the cost of each document: Bedrock models (below), then
+# Textract, Lambda and the USD to EUR exchange rate (at the end of the file).
 #
 # Prices are for the EU cross-region inference profiles ("eu." prefix), which carry a
 # 10% premium over global endpoints (we use EU profiles for data residency).
@@ -13,7 +14,7 @@
 #   tokens. The AWS price list has separate "Long Context" usage types for Haiku 5.5;
 #   it does not state the threshold itself.
 #
-# Units: USD per 1,000,000 tokens. Thinking tokens are billed as output tokens.
+# Model units: USD per 1,000,000 tokens. Thinking tokens are billed as output tokens.
 # Review these prices before every eval report and at least once a month.
 
 currency: USD
@@ -54,3 +55,31 @@ models:
       cache_read: 0.11
       cache_write_5m: 1.375
       cache_write_1h: 2.20
+
+# Amazon Textract, DetectDocumentText (synchronous), eu-central-1.
+# Source: AWS Price List API, service code AmazonTextract, region eu-central-1,
+#   usage type EUC1-SyncTextPagesProcessed, tier 0-1M pages per month
+#   (0.0006 USD above 1M pages). Price list publication date: 2026-11-18. Queried: 2026-12-24.
+textract:
+  price_list_publication_date: "2026-11-18"
+  detect_document_text_per_page: 0.0015
+
+# AWS Lambda, x86_64 (the template's default architecture), eu-central-1.
+# Source: AWS Price List API, service code AWSLambda, region eu-central-1,
+#   usage types EUC1-Lambda-GB-Second (tier 1: first 6 billion GB-seconds per month)
+#   and EUC1-Request. Price list publication date: 2026-12-10. Queried: 2026-12-24.
+# List prices: the free tier is not subtracted, so the cost shown is what a
+# document costs once the free tier is used up.
+lambda:
+  price_list_publication_date: "2026-12-10"
+  gb_second: 0.0000166667
+  request: 0.0000002
+
+# Exchange rate used to convert the cost per document to EUR. Fixed on purpose, so
+# the same usage always gives the same cost; update it with the prices.
+# Source: ECB euro foreign exchange reference rates,
+#   https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml (rate of 2026-12-23).
+exchange_rate:
+  usd_per_eur: 1.0678
+  date: "2026-12-23"
+  source: "ECB euro foreign exchange reference rate"
