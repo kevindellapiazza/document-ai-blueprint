@@ -13,7 +13,9 @@ from botocore.exceptions import ClientError
 from conftest import REPO_ROOT
 from engine import llm_gateway as gw
 
-CONFIG_DIR = REPO_ROOT / "src" / "config"
+# Test models (primary Claude Haiku 5.5); the deployed choice is checked apart.
+CONFIG_DIR = REPO_ROOT / "tests" / "fixtures"
+REPO_CONFIG_DIR = REPO_ROOT / "src" / "config"
 
 SCHEMA = {
     "type": "object",
@@ -52,11 +54,18 @@ def write_models(tmp_path, data):
 
 
 def test_repository_models_yaml_uses_eu_profiles_and_chosen_models():
-    models = gw.load_models(CONFIG_DIR / "models.yaml")
+    """The deployed choice: "haiku" uses the Claude Haiku 4.5 fallback until the
+    account has access to Claude Haiku 5.5 (kept ready as "haiku_5_5")."""
+    models = gw.load_models(REPO_CONFIG_DIR / "models.yaml")
 
-    assert models["haiku"].inference_profile_id == "eu.anthropic.claude-haiku-5-5"
-    assert models["haiku"].effort == "low"
-    assert models["haiku"].temperature is None
+    assert models["haiku"].inference_profile_id == (
+        "eu.anthropic.claude-haiku-4-5-20251001-v1:0"
+    )
+    assert models["haiku"].temperature == 0
+    assert models["haiku"].effort is None
+    assert models["haiku_5_5"].inference_profile_id == "eu.anthropic.claude-haiku-5-5"
+    assert models["haiku_5_5"].effort == "low"
+    assert models["haiku_5_5"].temperature is None
     assert models["sonnet"].inference_profile_id == "eu.anthropic.claude-sonnet-5-5"
     assert models["sonnet"].temperature is None
     assert (
@@ -68,8 +77,8 @@ def test_repository_models_yaml_uses_eu_profiles_and_chosen_models():
 
 
 def test_every_configured_model_has_a_dated_price():
-    models = gw.load_models(CONFIG_DIR / "models.yaml")
-    with open(CONFIG_DIR / "pricing.yaml", encoding="utf-8") as f:
+    models = gw.load_models(REPO_CONFIG_DIR / "models.yaml")
+    with open(REPO_CONFIG_DIR / "pricing.yaml", encoding="utf-8") as f:
         pricing = yaml.safe_load(f)
 
     assert pricing["price_list_publication_date"]
@@ -332,6 +341,6 @@ def test_config_dir_defaults_to_repository_config_and_can_be_overridden(monkeypa
     from engine.config import config_dir
 
     monkeypatch.delenv("ENGINE_CONFIG_DIR", raising=False)
-    assert config_dir() == CONFIG_DIR
+    assert config_dir() == REPO_CONFIG_DIR
     monkeypatch.setenv("ENGINE_CONFIG_DIR", str(tmp_path))
     assert config_dir() == tmp_path

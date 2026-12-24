@@ -20,6 +20,18 @@ from pypdf import PdfWriter
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PACKS_DIR = REPO_ROOT / "packs"
+# Model aliases the tests describe (primary Claude Haiku 5.5), apart from the
+# deployed src/config/models.yaml, which may use a fallback model.
+TEST_MODELS_PATH = REPO_ROOT / "tests" / "fixtures" / "models.yaml"
+REPO_PRICING_PATH = REPO_ROOT / "src" / "config" / "pricing.yaml"
+
+
+def make_config_dir(target: Path) -> Path:
+    """An engine config folder: the test models plus the repository prices."""
+    target.mkdir(parents=True, exist_ok=True)
+    shutil.copy(TEST_MODELS_PATH, target / "models.yaml")
+    shutil.copy(REPO_PRICING_PATH, target / "pricing.yaml")
+    return target
 
 ENV = {
     "AWS_REGION": "eu-central-1",
@@ -238,7 +250,8 @@ def aws_env(monkeypatch, tmp_path):
     """Environment of the deployed Lambda, with dummy credentials and no profile."""
     monkeypatch.delenv("AWS_PROFILE", raising=False)
     monkeypatch.delenv("SLACK_PARAMETER_NAME", raising=False)
-    monkeypatch.delenv("ENGINE_CONFIG_DIR", raising=False)  # always the repo's config/
+    # Test models (Haiku 5.5) and the repository prices.
+    monkeypatch.setenv("ENGINE_CONFIG_DIR", str(make_config_dir(tmp_path / "config")))
     for name, value in ENV.items():
         monkeypatch.setenv(name, value)
     # Characterization tests run the Textract path (see textract_packs_dir).

@@ -25,6 +25,7 @@ from conftest import (
     ONE_PAGE_PDF,
     PACKS_DIR,
     REPO_ROOT,
+    TEST_MODELS_PATH,
     answer_json,
     evidence_json,
     sqs_event,
@@ -254,7 +255,7 @@ def test_lambda_time_and_memory_are_in_the_cost(pipeline):
 
 
 def test_model_without_a_price_fails_before_any_aws_call(make_pipeline, monkeypatch, tmp_path):
-    shutil.copy(REPO_ROOT / "src" / "config" / "models.yaml", tmp_path / "models.yaml")
+    shutil.copy(TEST_MODELS_PATH, tmp_path / "models.yaml")
     pricing = (REPO_ROOT / "src" / "config" / "pricing.yaml").read_text(encoding="utf-8")
     (tmp_path / "pricing.yaml").write_text(
         pricing.replace("anthropic.claude-haiku-5-5:", "anthropic.claude-other:"),

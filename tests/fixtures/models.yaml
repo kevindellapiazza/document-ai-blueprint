@@ -1,0 +1,44 @@
+# Test fixture: the model aliases the unit tests describe (primary model Claude
+# Haiku 5.5). Kept apart from src/config/models.yaml, which is the deployed choice
+# and may point "haiku" at a fallback model.
+#
+# Model aliases used by the engine and the packs.
+# Model IDs live only in this file. Packs refer to an alias, never to a model ID.
+#
+# Every call goes through an EU cross-region inference profile, for data residency:
+#   inference profile ID = "<inference_profile_prefix>.<model_id>"
+# "eu" keeps processing in EU regions. "global" would route worldwide and is not allowed.
+#
+# Per-alias fields:
+#   model_id      Bedrock base model ID.
+#   max_tokens    Output cap. On models that think, thinking counts toward it.
+#   effort        Optional. "low" | "medium" | "high". Only for models that support it
+#                 (Claude Haiku 5.5, Sonnet 5.5). Leave it out for Claude Haiku 4.5,
+#                 which rejects it.
+#   temperature   Optional. Only for Claude Haiku 4.5. Claude Haiku 5.5 and Sonnet 5.5
+#                 reject non-default sampling values, so leave it out for them.
+#   With neither effort nor temperature set, the model defaults apply.
+#
+# Fallback if Haiku 5.5 access is missing in an account: replace the "haiku" entry with
+# the "haiku_4_5" values below. No code change is needed.
+
+inference_profile_prefix: eu
+
+aliases:
+  # Primary model for extraction.
+  haiku:
+    model_id: anthropic.claude-haiku-5-5
+    max_tokens: 4096
+    effort: low
+
+  # Second opinion on doubtful cases (cascade: a second model checks them).
+  sonnet:
+    model_id: anthropic.claude-sonnet-5-5
+    max_tokens: 8192
+    effort: medium
+
+  # The v3 model, kept to compare the old and the new model in the evals.
+  haiku_4_5:
+    model_id: anthropic.claude-haiku-4-5-20251001-v1:0
+    max_tokens: 2048
+    temperature: 0

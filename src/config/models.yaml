@@ -15,14 +15,23 @@
 #                 reject non-default sampling values, so leave it out for them.
 #   With neither effort nor temperature set, the model defaults apply.
 #
-# Fallback if Haiku 5.5 access is missing in an account: replace the "haiku" entry with
-# the "haiku_4_5" values below. No code change is needed.
+# Fallback if Haiku 5.5 access is missing in an account: point the "haiku" entry at
+# Claude Haiku 4.5 (temperature 0, no effort). No code change is needed.
+#
+# Current state: the dev account has no access to Claude Haiku 5.5 yet, so "haiku"
+# uses the fallback. To switch back, copy the "haiku_5_5" values into "haiku".
 
 inference_profile_prefix: eu
 
 aliases:
-  # Primary model for extraction.
+  # Primary model for extraction (fallback: Claude Haiku 4.5, see above).
   haiku:
+    model_id: anthropic.claude-haiku-4-5-20251001-v1:0
+    max_tokens: 4096
+    temperature: 0
+
+  # Claude Haiku 5.5, the intended primary model once the account has access.
+  haiku_5_5:
     model_id: anthropic.claude-haiku-5-5
     max_tokens: 4096
     effort: low

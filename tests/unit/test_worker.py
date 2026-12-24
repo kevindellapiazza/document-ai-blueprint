@@ -43,7 +43,8 @@ from conftest import (
 
 GOLDEN_DIR = Path(__file__).resolve().parents[1] / "golden"
 FOUR_MB = 4 * 1024 * 1024
-# The "haiku" alias of src/config/models.yaml, through the EU inference profile.
+# The "haiku" alias of the test models (tests/fixtures/models.yaml), through the
+# EU inference profile.
 HAIKU_PROFILE_ID = "eu.anthropic.claude-haiku-5-5"
 
 VALID_IT = {
