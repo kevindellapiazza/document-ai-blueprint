@@ -71,6 +71,7 @@ textract:
 # List prices: the free tier is not subtracted, so the cost shown is what a
 # document costs once the free tier is used up.
 lambda:
+  architecture: x86_64  # must match Architectures in infra/template.yaml
   price_list_publication_date: "2026-12-10"
   gb_second: 0.0000166667
   request: 0.0000002

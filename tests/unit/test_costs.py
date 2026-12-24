@@ -1,6 +1,7 @@
 """Cost per document: fixed token counts, pages and Lambda time, results by hand."""
 
 import importlib
+import re
 from pathlib import Path
 
 import pytest
@@ -35,6 +36,12 @@ def test_shipped_pricing_has_dates_and_the_checked_prices(pricing):
     assert pricing.textract_price_date == "2026-11-18"
     assert pricing.lambda_price_date == "2026-12-10"
     assert pricing.model_price_date == "2026-12-22"
+
+
+def test_lambda_prices_match_the_template_architecture(pricing):
+    template = (REPO_ROOT / "infra" / "template.yaml").read_text(encoding="utf-8")
+    found = re.findall(r"^\s*Architectures:\s*\[(\w+)\]", template, flags=re.MULTILINE)
+    assert found == [pricing.lambda_architecture] == ["x86_64"]
 
 
 def test_every_model_alias_has_a_price(pricing):
@@ -123,6 +130,7 @@ def test_unknown_model_is_reported(pricing, costs):
         ("  detect_document_text_per_page: 0.0015", "  other: 1", "missing or invalid"),
         ("  usd_per_eur: 1.0678", "  usd_per_eur: 0", "usd_per_eur must be a positive"),
         ("  gb_second: 0.0000166667", "  gb_second: free", "lambda gb_second must be"),
+        ("  architecture: x86_64", "  architecture: graviton", "x86_64 or arm64"),
         ("long_context_threshold_tokens: 100000", "long_context_threshold_tokens: x",
          "long_context_threshold_tokens must be a positive integer"),
     ],

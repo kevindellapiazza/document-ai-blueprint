@@ -83,6 +83,7 @@ class FakeAws:
             "Parameter": {"Value": self.slack_url}
         }
         self.http = mock.Mock(name="http_pool")
+        self.http.request.return_value = mock.Mock(status=200)
 
         # Parquet tables written by the store (the file is built in memory).
         self.parquet_tables = []

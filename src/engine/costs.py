@@ -40,6 +40,7 @@ class Pricing:
     lambda_gb_second: float
     lambda_request: float
     lambda_price_date: str
+    lambda_architecture: str
     usd_per_eur: float
     exchange_rate_date: str
 
@@ -76,6 +77,7 @@ def load_pricing(path: Path) -> Pricing:
             lambda_gb_second=_positive(lambda_["gb_second"], "lambda gb_second"),
             lambda_request=_positive(lambda_["request"], "lambda request"),
             lambda_price_date=str(lambda_["price_list_publication_date"]),
+            lambda_architecture=_architecture(lambda_["architecture"]),
             usd_per_eur=_positive(rate["usd_per_eur"], "usd_per_eur"),
             exchange_rate_date=str(rate["date"]),
         )
@@ -86,6 +88,12 @@ def load_pricing(path: Path) -> Pricing:
 def _positive(value, what: str) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
         raise PricingError(f"{what} must be a positive number, got {value!r}")
+    return value
+
+
+def _architecture(value) -> str:
+    if value not in ("x86_64", "arm64"):
+        raise PricingError(f"lambda architecture must be x86_64 or arm64, got {value!r}")
     return value
 
 

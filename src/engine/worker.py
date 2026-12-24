@@ -182,9 +182,9 @@ def lambda_handler(event, context):
         store.save_parquet_to_s3(result_item, doc_id, pack.summary_columns)
 
         # Notify Slack
-        notify.send_slack_notification(
-            f"Document {doc_id} | {outcome.outcome} | {result_item['reason']}"
-        )
+        notify.send_slack_notification(notify.decision_message(
+            doc_id, batch_id, outcome.outcome, outcome.reasons, cost.cost_eur
+        ))
 
     except Exception as e:
         logger.error(f"Storage failed: {e}")

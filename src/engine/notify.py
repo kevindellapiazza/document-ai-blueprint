@@ -1,4 +1,8 @@
-"""Optional Slack notification. Errors are logged, never raised."""
+"""Optional Slack notification. Errors are logged, never raised.
+
+One message per document, different for each decision. Messages carry the
+document ID, batch, decision and reasons (a reason may contain an extracted
+value, such as a VAT rate); never evidence quotes or text from the document."""
 
 import json
 import logging
@@ -35,15 +39,28 @@ def get_slack_webhook():
         return None
 
 
+def decision_message(document_id, batch_id, decision, reasons, cost_eur):
+    """The Slack text for one document."""
+    where = f"{document_id} (batch {batch_id})"
+    if decision == "approved":
+        return f"Approved: {where} · cost {cost_eur:.5f} EUR"
+    joined = "; ".join(reasons) or "no reason recorded"
+    if decision == "rejected":
+        return f"Rejected: {where} · failed checks: {joined}"
+    return f"To check: {where} · {joined}"
+
+
 def send_slack_notification(msg):
-    """Dispatches real-time alerts to Slack channel."""
+    """Post a message to the Slack webhook, when Slack is configured."""
     try:
         hook = get_slack_webhook()
         if hook:
-            HTTP_POOL.request(
+            response = HTTP_POOL.request(
                 "POST", hook,
                 body=json.dumps({"text": msg}).encode(),
                 headers={"Content-Type": "application/json"}
             )
+            if response.status >= 300:
+                logger.error(f"Slack notification rejected: HTTP {response.status}")
     except Exception as e:
         logger.error(f"Error sending Slack notification: {e}")

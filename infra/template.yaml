@@ -81,6 +81,8 @@ Conditions:
 Globals:
   Function:
     Runtime: python3.12
+    # Must match the Lambda prices in config/pricing.yaml (a test checks it).
+    Architectures: [x86_64]
     Tags:
       project: document-ai-blueprint
       env: !Ref Env
@@ -270,7 +272,8 @@ Resources:
               S3Key: {Rules: [{Name: prefix, Value: raw/}, {Name: suffix, Value: .pdf}]}
 
   # 4. Alert Lambda (SES): created only when both alert addresses are set.
-  #    Triggered by DynamoDB inserts with status FAIL.
+  #    Triggered by new records whose decision is review or rejected (approved
+  #    documents are reported on Slack only).
   AlertLogGroup:
     Type: AWS::Logs::LogGroup
     Condition: HasEmailAlerts
@@ -306,7 +309,7 @@ Resources:
               - ses:SendRawEmail
             Resource: !Sub "arn:aws:ses:${AWS::Region}:${AWS::AccountId}:identity/${AlertEmailFrom}"
       Events:
-        ValidationFailedTrigger:
+        DecisionAlertTrigger:
           Type: DynamoDB
           Properties:
             Stream: !GetAtt InvoiceStatusTable.StreamArn
@@ -314,7 +317,7 @@ Resources:
             BatchSize: 1
             FilterCriteria:
               Filters:
-                - Pattern: '{ "eventName": ["INSERT"], "dynamodb": { "NewImage": { "status": { "S": ["FAIL"] } } } }'
+                - Pattern: '{ "eventName": ["INSERT"], "dynamodb": { "NewImage": { "decision": { "S": ["review", "rejected"] } } } }'
 
   # 5. Analytics: Glue database and an on-demand crawler (no schedule) for Athena.
   GlueDatabase:

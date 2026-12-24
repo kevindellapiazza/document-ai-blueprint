@@ -774,7 +774,8 @@ def test_slack_message_is_sent_when_configured(make_pipeline, monkeypatch):
         "POST",
         fakes.slack_url,
         body=json.dumps(
-            {"text": "Document single/INV-1001 | rejected | Invalid VAT rate 0.19 for country IT"}
+            {"text": "Rejected: single/INV-1001 (batch single) · failed checks: "
+                     "Invalid VAT rate 0.19 for country IT"}
         ).encode(),
         headers={"Content-Type": "application/json"},
     )
@@ -789,7 +790,64 @@ def test_slack_message_after_ai_failure(make_pipeline, monkeypatch):
     pipeline.handler(s3_event(), None)
 
     sent = json.loads(fakes.http.request.call_args.kwargs["body"])
-    assert sent == {"text": "Document single/INV-1001 | review | AI Extraction Failed"}
+    assert sent == {"text": "To check: single/INV-1001 (batch single) · AI Extraction Failed"}
+
+
+def test_slack_message_for_an_approved_document_shows_the_cost(make_pipeline, monkeypatch):
+    monkeypatch.setenv("SLACK_PARAMETER_NAME", "/docai/dev/slack-webhook")
+    pipeline = make_pipeline()
+    fakes = pipeline.fakes
+    fakes.model_text = model_answer()
+
+    pipeline.handler(s3_event(key="raw/b-7/INV-1001.pdf"), None)
+
+    sent = json.loads(fakes.http.request.call_args.kwargs["body"])
+    assert sent == {"text": "Approved: b-7/INV-1001 (batch b-7) · cost 0.00156 EUR"}
+
+
+@pytest.mark.parametrize("answer", ["approved", "review", "rejected"])
+def test_slack_message_never_contains_quotes_or_document_text(make_pipeline, monkeypatch, answer):
+    monkeypatch.setenv("SLACK_PARAMETER_NAME", "/docai/dev/slack-webhook")
+    pipeline = make_pipeline()
+    fakes = pipeline.fakes
+    fakes.ocr_lines = ["SECRET-OCR-LINE Invoice", "Total 122.00 EUR"]
+    overrides = {"approved": {}, "review": {"currency": None},
+                 "rejected": {"vat_rate": 0.19, "vat_amount": 19.0, "total_amount": 119.0}}
+    fakes.model_text = model_answer(**overrides[answer])
+
+    pipeline.handler(s3_event(), None)
+
+    assert stored_item(fakes)["decision"] == answer
+    text = json.loads(fakes.http.request.call_args.kwargs["body"])["text"]
+    assert "on the invoice" not in text  # the evidence quotes made by answer_json
+    assert "SECRET-OCR-LINE" not in text
+
+
+def test_slack_http_error_is_logged(make_pipeline, monkeypatch, caplog):
+    monkeypatch.setenv("SLACK_PARAMETER_NAME", "/docai/dev/slack-webhook")
+    pipeline = make_pipeline()
+    fakes = pipeline.fakes
+    fakes.model_text = model_answer()
+    fakes.http.request.return_value.status = 404
+
+    response = pipeline.handler(s3_event(), None)
+
+    assert response == OK_RESPONSE
+    assert "Slack notification rejected: HTTP 404" in caplog.text
+
+
+@pytest.mark.parametrize("setting", ["STATUS_TABLE_NAME", "PACK", "DOCUMENT_RETENTION_DAYS"])
+def test_missing_setting_fails_before_any_aws_call(pipeline, monkeypatch, setting):
+    fakes = pipeline.fakes
+    monkeypatch.delenv(setting)
+
+    with pytest.raises(KeyError, match=setting):
+        pipeline.handler(s3_event(), None)
+
+    fakes.s3.get_object.assert_not_called()
+    fakes.textract.detect_document_text.assert_not_called()
+    fakes.bedrock.invoke_model.assert_not_called()
+    fakes.table.put_item.assert_not_called()
 
 
 def test_slack_errors_do_not_stop_processing(make_pipeline, monkeypatch):
