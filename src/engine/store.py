@@ -1,51 +1,58 @@
 """Persist results: DynamoDB for state, Parquet on S3 for analytics."""
 
+import io
 import logging
-import os
 from decimal import Decimal
 
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from engine import aws
+from engine import aws, record
 from engine.config import get_settings
 
 logger = logging.getLogger(__name__)
 
-# Kept in DynamoDB only, never in Parquet: text copied from the document
-# (OCR text, evidence quotes) and the DynamoDB expiry time. DynamoDB deletes the
-# record when it expires, so document text lives as long as the document itself.
-DYNAMODB_ONLY_COLUMNS = ("ocr_text", "evidence", "expires_at")
+ARROW_TYPES = {"string": pa.string(), "int64": pa.int64(), "double": pa.float64(),
+               "bool": pa.bool_()}
 
 
-def to_dynamo_item(record: dict) -> dict:
+def to_dynamo_item(item: dict) -> dict:
     """DynamoDB needs Decimal instead of float; None values are left out."""
     return {
-        k: (Decimal(str(v)) if isinstance(v, (float, int)) else v)
-        for k, v in record.items() if v is not None
+        k: (Decimal(str(v)) if isinstance(v, (float, int)) and not isinstance(v, bool) else v)
+        for k, v in item.items() if v is not None
     }
 
 
-def save_status(record: dict):
+def save_status(item: dict):
     """Write the result record to the status table. Errors are raised."""
-    aws.status_table().put_item(Item=to_dynamo_item(record))
+    aws.status_table().put_item(Item=to_dynamo_item(item))
 
 
-def save_parquet_to_s3(data: dict, key: str):
+def parquet_schema(summary_columns) -> pa.Schema:
+    """Arrow schema of the Parquet row. Fixed types, so a missing value is a null
+    of the right type and every file has the same schema for the Glue crawler."""
+    return pa.schema(
+        [(name, ARROW_TYPES[t]) for name, t in record.parquet_columns(summary_columns)]
+    )
+
+
+def save_parquet_to_s3(item: dict, document_id: str, summary_columns=()):
     """
     Persists the result in Apache Parquet format for analytics with Athena,
-    without the DynamoDB-only columns. Errors are logged, not raised.
+    without the DynamoDB-only columns, under <prefix><document_id>.parquet (the
+    document ID holds the batch, so each batch is one folder). Errors are logged,
+    not raised.
     """
     settings = get_settings()
-    row = {k: v for k, v in data.items() if k not in DYNAMODB_ONLY_COLUMNS}
+    schema = parquet_schema(summary_columns)
+    row = {name: item.get(name) for name in schema.names}
     try:
-        tbl = pa.Table.from_pylist([row])
-        tmp_path = f"/tmp/{key}.parquet"
-        pq.write_table(tbl, tmp_path)
-
-        output_key = f"{settings.parquet_prefix}{key}.parquet"
-        with open(tmp_path, 'rb') as f:
-            aws.s3().upload_fileobj(f, settings.parquet_bucket, output_key)
-        os.remove(tmp_path)
+        table = pa.Table.from_pylist([row], schema=schema)
+        buffer = io.BytesIO()
+        pq.write_table(table, buffer)
+        buffer.seek(0)
+        output_key = f"{settings.parquet_prefix}{document_id}.parquet"
+        aws.s3().upload_fileobj(buffer, settings.parquet_bucket, output_key)
     except Exception as e:
         logger.error(f"Failed to save Parquet: {e}")

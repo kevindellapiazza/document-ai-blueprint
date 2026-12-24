@@ -149,8 +149,9 @@ Resources:
     Type: AWS::DynamoDB::Table
     Properties:
       TableName: !Sub "${AWS::StackName}-invoice-status"
-      AttributeDefinitions: [{AttributeName: invoice_id, AttributeType: S}]
-      KeySchema: [{AttributeName: invoice_id, KeyType: HASH}]
+      # Key: <batch_id>/<file name>, so the same file in two batches is two records.
+      AttributeDefinitions: [{AttributeName: document_id, AttributeType: S}]
+      KeySchema: [{AttributeName: document_id, KeyType: HASH}]
       BillingMode: PAY_PER_REQUEST
       # Records hold short quotes from the document: DynamoDB deletes each record
       # after its expires_at time (DocumentRetentionDays after processing), usually

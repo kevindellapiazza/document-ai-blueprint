@@ -2,6 +2,7 @@
 
 import importlib
 import json
+import re
 import shutil
 
 import pytest
@@ -268,6 +269,9 @@ def test_answer_without_valid_evidence_is_rejected(packs, answer):
          "decision: reject_rules ['no_such_rule'] are not in the rules list"),
         ({"rules": ["vat_id_format"]},
          "decision: reject_rules ['vat_rate_allowed', 'math_consistency'] are not in"),
+        ({"summary_columns": "country"}, "summary_columns must be a list of names"),
+        ({"summary_columns": ["iban"]}, "summary_columns: 'iban' is not in schema.json"),
+        ({"summary_columns": ["country", "country"]}, "summary_columns has duplicate names"),
     ],
 )
 def test_broken_manifest_is_rejected(packs, pack_copy, changes, message):
@@ -298,6 +302,42 @@ def test_decision_section_may_list_only_some_criteria(packs, pack_copy):
     policy = packs.load_pack("vat_invoice_eu", pack_copy).decision_policy
     assert set(policy.required_fields) == set(VALID)
     assert policy.reject_rules == ("math_consistency",)
+
+
+def test_vat_pack_summary_columns(packs):
+    pack = packs.load_pack("vat_invoice_eu", PACKS_DIR)
+    assert pack.summary_columns == (
+        ("country", "string"), ("total_amount", "number"), ("currency", "string"),
+    )
+
+
+def test_without_summary_columns_the_record_has_only_the_fields_json(packs, pack_copy):
+    edit_manifest(pack_copy, summary_columns=None)
+    assert packs.load_pack("vat_invoice_eu", pack_copy).summary_columns == ()
+
+
+def test_summary_column_must_be_a_scalar_field(packs, pack_copy):
+    schema_path = pack_copy / "vat_invoice_eu" / "schema.json"
+    schema = json.loads(schema_path.read_text(encoding="utf-8"))
+    schema["properties"]["lines"] = {"type": "array", "items": {"type": "string"}}
+    schema["required"].append("lines")
+    schema_path.write_text(json.dumps(schema), encoding="utf-8")
+    edit_manifest(pack_copy, summary_columns=["lines"])
+
+    with pytest.raises(packs.PackError, match="'lines' must be a string, number, integer or"):
+        packs.load_pack("vat_invoice_eu", pack_copy)
+
+
+def test_summary_column_cannot_reuse_a_record_column_name(packs, pack_copy):
+    schema_path = pack_copy / "vat_invoice_eu" / "schema.json"
+    schema = json.loads(schema_path.read_text(encoding="utf-8"))
+    schema["properties"]["decision"] = {"type": "string"}
+    schema["required"].append("decision")
+    schema_path.write_text(json.dumps(schema), encoding="utf-8")
+    edit_manifest(pack_copy, summary_columns=["decision"])
+
+    with pytest.raises(packs.PackError, match="'decision' is a reserved record column name"):
+        packs.load_pack("vat_invoice_eu", pack_copy)
 
 
 def test_unsupported_schema_is_rejected_at_load(packs, pack_copy):
@@ -403,3 +443,17 @@ def test_invalid_pack_name_is_rejected(packs, name):
 def test_missing_pack_is_rejected(packs):
     with pytest.raises(packs.PackError, match="pack.yaml not found|not found"):
         packs.load_pack("no_such_pack", PACKS_DIR)
+
+
+def test_engine_code_has_no_invoice_field_names():
+    """Everything invoice-specific lives in the pack: the engine (worker, store,
+    record, costs, ...) never names an invoice field."""
+    pack_fields = json.loads(
+        (PACKS_DIR / "vat_invoice_eu" / "schema.json").read_text(encoding="utf-8")
+    )["properties"]
+    engine_dir = PACKS_DIR.parent / "src" / "engine"
+    for path in engine_dir.rglob("*.py"):
+        text = path.read_text(encoding="utf-8").lower()
+        for name in [*pack_fields, "invoice"]:
+            # At the start of a word (an "invoices" or "invoice_id" still counts).
+            assert not re.search(rf"\b{re.escape(name)}", text), f"{path.name} mentions {name!r}"

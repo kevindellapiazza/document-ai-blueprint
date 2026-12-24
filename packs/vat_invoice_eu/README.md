@@ -7,7 +7,7 @@ A pack holds everything that is specific to one use case; the engine in
 
 | File | What it holds |
 |---|---|
-| `pack.yaml` | Extractor (`claude_pdf`), model alias (`haiku`), system prompt, file names, reference tables, preprocessing steps (none), the checks to run, in order, the decision criteria |
+| `pack.yaml` | Extractor (`claude_pdf`), model alias (`haiku`), system prompt, file names, reference tables, preprocessing steps (none), the checks to run, in order, the decision criteria, the summary columns of the stored record (country, total amount, currency) |
 | `schema.json` | The seven fields to extract. Sent to the model inside the structured-output format, with the evidence (page and quote) the engine adds, and used to validate every answer |
 | `prompt.md` | Instructions and two examples for the model |
 | `rules.py` | The checks, declared by name in `RULES` with the fields and tables they use, and `normalize()` (country `CHE` becomes `CH`) |

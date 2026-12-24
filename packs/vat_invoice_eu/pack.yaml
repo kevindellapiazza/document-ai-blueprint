@@ -53,3 +53,10 @@ decision:
     - vat_id_format
     - vat_rate_allowed
     - math_consistency
+
+# Fields copied into their own columns of the stored record, for charts and SQL
+# queries. Every extracted field is also stored, as JSON, in the "fields" column.
+summary_columns:
+  - country
+  - total_amount
+  - currency

@@ -6,6 +6,7 @@ pipeline does with a given OCR text and a given model answer.
 """
 
 import importlib
+import itertools
 import io
 import json
 import shutil
@@ -40,6 +41,7 @@ FIXED_TIMESTAMP = "2026-01-02T03:04:05.000006"
 FIXED_EPOCH = 1767323045  # the same moment, in seconds since 1970 (UTC)
 # The record's DynamoDB expiry: DOCUMENT_RETENTION_DAYS after processing.
 EXPECTED_EXPIRES_AT = FIXED_EPOCH + 30 * 86400
+FIXED_RUN_MS = 2000
 
 
 def evidence_json(fields: dict) -> str:
@@ -82,8 +84,7 @@ class FakeAws:
         }
         self.http = mock.Mock(name="http_pool")
 
-        # Parquet files written to the Lambda's /tmp, kept in memory.
-        self.tmp_files = {}
+        # Parquet tables written by the store (the file is built in memory).
         self.parquet_tables = []
 
     # --- fake service calls -------------------------------------------------
@@ -98,7 +99,7 @@ class FakeAws:
         for line in self.ocr_lines:
             blocks.append({"BlockType": "LINE", "Text": line})
             blocks.append({"BlockType": "WORD", "Text": line.split()[0]})
-        return {"Blocks": blocks}
+        return {"DocumentMetadata": {"Pages": 1}, "Blocks": blocks}
 
     def _invoke_model(self, modelId, body, **kwargs):
         # Shaped like a Bedrock InvokeModel answer for Claude.
@@ -109,17 +110,11 @@ class FakeAws:
         }
         return {"body": io.BytesIO(json.dumps(payload).encode())}
 
-    # --- fake /tmp file system for the Parquet writer -----------------------
+    # --- fake Parquet writer -------------------------------------------------
 
-    def write_table(self, table, path):
+    def write_table(self, table, where):
         self.parquet_tables.append(table)
-        self.tmp_files[path] = b"PAR1-fake"
-
-    def open(self, path, mode="r"):
-        return io.BytesIO(self.tmp_files[path])
-
-    def remove(self, path):
-        del self.tmp_files[path]
+        where.write(b"PAR1-fake")
 
     # --- helpers for assertions ---------------------------------------------
 
@@ -175,11 +170,9 @@ def _load_pipeline(monkeypatch, fakes):
     monkeypatch.setattr(m["notify"], "HTTP_POOL", fakes.http)
 
     store = m["store"]
-    # store.pq and store.os are the real pyarrow.parquet and os modules: these two
-    # patches are global for the duration of the test (monkeypatch restores them).
+    # store.pq is the real pyarrow.parquet module: this patch is global for the
+    # duration of the test (monkeypatch restores it).
     monkeypatch.setattr(store.pq, "write_table", fakes.write_table)
-    monkeypatch.setattr(store, "open", fakes.open, raising=False)
-    monkeypatch.setattr(store.os, "remove", fakes.remove)
 
     fixed_now = mock.Mock()
     fixed_now.isoformat.return_value = FIXED_TIMESTAMP
@@ -187,7 +180,12 @@ def _load_pipeline(monkeypatch, fakes):
         datetime=types.SimpleNamespace(utcnow=lambda: fixed_now)
     )
     monkeypatch.setattr(m["worker"], "datetime", fake_datetime)
-    monkeypatch.setattr(m["worker"], "time", types.SimpleNamespace(time=lambda: FIXED_EPOCH))
+    # The handler runs for exactly FIXED_RUN_MS (Lambda time in the cost).
+    clock = itertools.cycle([100.0, 100.0 + FIXED_RUN_MS / 1000])
+    monkeypatch.setattr(
+        m["worker"], "time",
+        types.SimpleNamespace(time=lambda: FIXED_EPOCH, monotonic=lambda: next(clock)),
+    )
 
     return Pipeline(
         fakes=fakes,

@@ -7,7 +7,7 @@ A pack holds everything that is specific to one use case. The engine in
 packs/<name>/
   pack.yaml        extractor, model alias, system prompt, file names,
                    reference tables, preprocessing steps, rules (in order),
-                   decision criteria
+                   decision criteria, summary columns
   schema.json      the fields to extract
   prompt.md        instructions and examples for the model
   rules.py         the checks, and an optional normalize()
@@ -117,3 +117,18 @@ check can reject. A check that does not apply to a document should return
 List a check in `reject_rules` only when its failure, on values the model has
 shown in the document, really means the document is wrong. A check that declares
 no fields has no evidence to look at, so in `reject_rules` its failure always rejects.
+
+## Stored record: `summary_columns`
+
+The stored record is the same for every pack. All extracted fields are kept
+together as JSON text in the `fields` column. For charts and SQL queries, a pack
+can copy a few fields into their own columns:
+
+```yaml
+summary_columns: [country, total_amount, currency]
+```
+
+Each name must be a top-level field of `schema.json` with a single value (text,
+number, integer or true/false), and must not reuse a name of the record itself
+(for example `decision` or `cost_eur`). Keep the list short: the columns are for
+grouping and totals, not for every field.

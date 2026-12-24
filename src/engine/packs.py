@@ -5,7 +5,7 @@ A pack folder holds everything that is specific to one use case:
     packs/<name>/
       pack.yaml        extractor, model alias, prompt and schema files,
                        reference tables, preprocessing steps, rules (in order),
-                       decision criteria
+                       decision criteria, summary columns of the record
       schema.json      fields to extract (JSON Schema, structured-output subset);
                        the engine adds the request for evidence around it
       prompt.md        instructions for Claude
@@ -32,7 +32,7 @@ from types import ModuleType
 import yaml
 from pydantic import BaseModel
 
-from engine import evidence, schema_model
+from engine import evidence, record, schema_model
 from engine.decision import DecisionPolicy
 from engine.extract.base import PREPROCESSING_STEPS, ExtractionTask, PreprocessingStep
 from engine.extract.registry import EXTRACTOR_NAMES
@@ -41,7 +41,10 @@ from engine.extract.registry import EXTRACTOR_NAMES
 DEFAULT_PACKS_DIR = Path(__file__).resolve().parents[2] / "packs"
 
 REQUIRED_KEYS = {"name", "extractor", "model_alias", "system_prompt", "rules"}
-OPTIONAL_KEYS = {"description", "prompt", "schema", "reference", "preprocessing", "decision"}
+OPTIONAL_KEYS = {
+    "description", "prompt", "schema", "reference", "preprocessing", "decision",
+    "summary_columns",
+}
 PACK_NAME_PATTERN = re.compile(r"^[a-z][a-z0-9_]*$")
 
 
@@ -108,6 +111,8 @@ class Pack:
     reference: Mapping[str, list[dict]]
     decision_policy: DecisionPolicy
     preprocessing: tuple[PreprocessingStep, ...] = ()
+    # Fields copied into their own record columns: (name, JSON Schema type).
+    summary_columns: tuple[tuple[str, str], ...] = ()
     normalizer: Callable[[dict], dict] | None = None
     rules_module: ModuleType | None = None  # the pack's rules.py, once loaded
 
@@ -179,6 +184,7 @@ def load_pack(name: str, root: Path | None = None) -> Pack:
     policy = _decision_policy(
         manifest.get("decision"), list(schema["properties"]), manifest["rules"], fail
     )
+    summary = _summary_columns(manifest.get("summary_columns", []), schema, fail)
 
     return Pack(
         name=name,
@@ -196,6 +202,7 @@ def load_pack(name: str, root: Path | None = None) -> Pack:
         reference=reference,
         decision_policy=policy,
         preprocessing=preprocessing,
+        summary_columns=summary,
         normalizer=normalizer,
         rules_module=module,
     )
@@ -329,6 +336,36 @@ def _decision_policy(entry, field_names: list, rule_names: list, fail) -> Decisi
     if missing_rules:
         fail(f"decision: reject_rules {missing_rules} are not in the rules list")
     return DecisionPolicy(required_fields=required, reject_rules=reject)
+
+
+def _summary_columns(value, schema: dict, fail) -> tuple[tuple[str, str], ...]:
+    """Top-level scalar fields of schema.json copied into their own record columns,
+    with their JSON Schema type (a nullable field counts as its non-null type)."""
+    names = _names(value, "summary_columns", fail)
+    if len(set(names)) != len(names):
+        fail("summary_columns has duplicate names")
+    columns = []
+    for name in names:
+        if name not in schema["properties"]:
+            fail(f"summary_columns: {name!r} is not in schema.json")
+        if name in record.RESERVED_COLUMNS:
+            fail(f"summary_columns: {name!r} is a reserved record column name")
+        json_type = _scalar_type(schema["properties"][name])
+        if json_type not in record.SUMMARY_COLUMN_TYPES:
+            fail(
+                f"summary_columns: {name!r} must be a string, number, integer or "
+                f"boolean field, got {json_type!r}"
+            )
+        columns.append((name, json_type))
+    return tuple(columns)
+
+
+def _scalar_type(node: dict):
+    """The JSON Schema type of a field; for "anyOf": [<schema>, null], the other type."""
+    if "anyOf" in node:
+        others = [o for o in node["anyOf"] if o.get("type") != "null"]
+        node = others[0] if others else {}
+    return node.get("type")
 
 
 def _names(value, what: str, fail) -> tuple[str, ...]:

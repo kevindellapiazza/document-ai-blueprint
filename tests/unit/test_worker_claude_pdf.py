@@ -1,13 +1,17 @@
 """The extraction Lambda with the vat_invoice_eu pack as shipped ("claude_pdf").
 
-Claude reads the PDF directly, so Textract is never called and the stored record
-has an empty ocr_text. Everything after extraction (checks, DynamoDB, Parquet,
-Slack) is the same as on the Textract path. Every AWS service is faked.
+Claude reads the PDF directly, so Textract is never called, the stored record
+has an empty ocr_text and the cost has no Textract part. Everything after
+extraction (checks, DynamoDB, Parquet, Slack) is the same as on the Textract
+path. Every AWS service is faked.
 """
 
 import base64
+import io
 import json
 import os
+import shutil
+import types
 from decimal import Decimal
 from pathlib import Path
 
@@ -17,6 +21,7 @@ from conftest import (
     EXPECTED_EXPIRES_AT,
     FIXED_TIMESTAMP,
     PACKS_DIR,
+    REPO_ROOT,
     answer_json,
     evidence_json,
 )
@@ -44,21 +49,55 @@ def s3_event(key="raw/INV-1001.pdf", size=50_000, bucket="test-invoice-bucket"):
     }
 
 
-def record(**fields):
+# Claude Haiku 5.5, 1,000 input + 100 output tokens: 0.000165 USD; no Textract;
+# no Lambda context in tests. 0.000165 / 1.0678 = 0.00015452 EUR.
+COST_EUR = 0.00015452
+
+
+def usage(model=True):
+    return {
+        "model_id": "anthropic.claude-haiku-5-5" if model else None,
+        "input_tokens": 1000 if model else 0,
+        "output_tokens": 100 if model else 0,
+        "cache_read_input_tokens": 0,
+        "cache_creation_input_tokens": 0,
+        "textract_pages": 0,
+        "lambda_ms": 2000,
+        "lambda_memory_mb": 0,
+        "cost_usd": {
+            "model": 0.000165 if model else 0.0,
+            "textract": 0.0,
+            "lambda": 0.0,
+            "total": 0.000165 if model else 0.0,
+        },
+        "usd_per_eur": 1.0678,
+        "exchange_rate_date": "2026-12-23",
+        "price_dates": {"model": "2026-12-22", "textract": "2026-11-18", "lambda": "2026-12-10"},
+    }
+
+
+def record(**columns):
     base = {
-        "invoice_id": "INV-1001",
-        **VALID_IT,
+        "document_id": "single/INV-1001",
+        "batch_id": "single",
+        "source_key": "raw/INV-1001.pdf",
+        "pack": "vat_invoice_eu",
+        "record_version": 3,
+        "decision": "approved",
         "status": "PASS",
         "reason": "Passed",
-        "ocr_text": "",
+        "country": "IT",
+        "total_amount": 122.0,
+        "currency": "EUR",
+        "fields": json.dumps(VALID_IT),
+        "cost_eur": COST_EUR,
+        "usage": json.dumps(usage()),
         "timestamp": FIXED_TIMESTAMP,
-        "record_version": 2,
-        "pack": "vat_invoice_eu",
-        "decision": "approved",
+        "ocr_text": "",
         "evidence": evidence_json(VALID_IT),
         "expires_at": EXPECTED_EXPIRES_AT,
     }
-    base.update(fields)
+    base.update(columns)
     return base
 
 
@@ -156,8 +195,7 @@ def test_unusable_model_answer_fails_the_invoice(pipeline, answer):
     assert response == OK_RESPONSE
     assert stored_item(fakes) == as_dynamo(
         record(
-            country="N/A", vat_rate=0.0, vat_amount=0.0, net_total=0.0,
-            total_amount=0.0, currency="N/A", supplier_vat_id="N/A",
+            country=None, total_amount=None, currency=None, fields=None,
             status="FAIL", reason="AI Extraction Failed",
             decision="review", checks="[]", evidence="{}",
         )
@@ -170,7 +208,60 @@ def test_bedrock_error_fails_the_invoice(pipeline):
 
     pipeline.handler(s3_event(), None)
 
-    assert stored_item(fakes)["reason"] == "AI Extraction Failed"
+    item = stored_item(fakes)
+    assert item["reason"] == "AI Extraction Failed"
+    assert item["cost_eur"] == 0  # no answer, no Textract, no Lambda context
+    assert json.loads(item["usage"]) == usage(model=False)
+
+
+def test_answer_cut_at_max_tokens_still_counts_its_tokens(pipeline):
+    fakes = pipeline.fakes
+    payload = {"content": [{"type": "text", "text": "{"}], "stop_reason": "max_tokens",
+               "usage": {"input_tokens": 1000, "output_tokens": 100}}
+    fakes.bedrock.invoke_model.side_effect = lambda **kw: {
+        "body": io.BytesIO(json.dumps(payload).encode())
+    }
+
+    pipeline.handler(s3_event(), None)
+
+    item = stored_item(fakes)
+    assert item["decision"] == "review"
+    assert item["cost_eur"] == Decimal(str(COST_EUR))
+    assert json.loads(item["usage"]) == usage()
+
+
+def test_lambda_time_and_memory_are_in_the_cost(pipeline):
+    """512 MB for 2 s = 1 GB-second x 0.0000166667 + 0.0000002 per request
+    = 0.0000168667 USD; with the model 0.0001818667 USD = 0.00017032 EUR."""
+    fakes = pipeline.fakes
+    fakes.model_text = answer_json(VALID_IT)
+    context = types.SimpleNamespace(memory_limit_in_mb=512)
+
+    pipeline.handler(s3_event(), context)
+
+    item = stored_item(fakes)
+    used = json.loads(item["usage"])
+    assert used["lambda_memory_mb"] == 512
+    assert used["cost_usd"]["lambda"] == 0.00001687
+    assert item["cost_eur"] == Decimal("0.00017032")
+
+
+def test_model_without_a_price_fails_before_any_aws_call(make_pipeline, monkeypatch, tmp_path):
+    shutil.copy(REPO_ROOT / "config" / "models.yaml", tmp_path / "models.yaml")
+    pricing = (REPO_ROOT / "config" / "pricing.yaml").read_text(encoding="utf-8")
+    (tmp_path / "pricing.yaml").write_text(
+        pricing.replace("anthropic.claude-haiku-5-5:", "anthropic.claude-other:"),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("ENGINE_CONFIG_DIR", str(tmp_path))
+    pipeline = make_pipeline()
+    fakes = pipeline.fakes
+
+    with pytest.raises(ValueError, match="no price for model 'anthropic.claude-haiku-5-5'"):
+        pipeline.handler(s3_event(), None)
+
+    fakes.s3.get_object.assert_not_called()
+    fakes.table.put_item.assert_not_called()
 
 
 def test_document_read_error_is_raised_and_nothing_is_stored(pipeline):

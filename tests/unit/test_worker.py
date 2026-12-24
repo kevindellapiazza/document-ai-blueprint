@@ -13,8 +13,10 @@ invoice ID), the VAT rates table, which now ships with the pack instead of
 being read from S3, and the record format (version 2): a decision (approved,
 review or rejected) with rule results and evidence, an expiry time, and no text
 from the document in Parquet. PASS/FAIL is kept, derived from the decision:
-only an approved document is PASS. The pack's own extractor ("claude_pdf") is covered in
-test_worker_claude_pdf.py.
+only an approved document is PASS. Record version 3 (changed on purpose): the
+same columns for every pack, with the extracted fields as JSON plus the pack's
+summary columns, a document ID that holds the batch, and the cost per document.
+The pack's own extractor ("claude_pdf") is covered in test_worker_claude_pdf.py.
 """
 
 import json
@@ -79,30 +81,68 @@ VALID_CHECKS = json.dumps([
 # Kept in DynamoDB only.
 DYNAMODB_ONLY = ("ocr_text", "evidence", "expires_at")
 
+# Cost of one document, computed by hand from config/pricing.yaml. The fake
+# Bedrock answer uses 1,000 input and 100 output tokens on Claude Haiku 5.5
+# (0.11 and 0.55 USD per million): 0.000110 + 0.000055 = 0.000165 USD. Textract:
+# 0.0015 USD per page. Lambda: no context in these tests, so 0. EUR = USD / 1.0678.
+MODEL_USD = 0.000165
+TEXTRACT_USD = 0.0015
 
-def expected_record(fakes, invoice_id="INV-1001", **fields):
+
+def usage_json(model=True, textract_pages=1):
+    """The usage column: model answered (tokens counted) or not, Textract pages."""
+    model_usd = MODEL_USD if model else 0.0
+    textract_usd = TEXTRACT_USD * textract_pages
+    return json.dumps({
+        "model_id": "anthropic.claude-haiku-5-5" if model else None,
+        "input_tokens": 1000 if model else 0,
+        "output_tokens": 100 if model else 0,
+        "cache_read_input_tokens": 0,
+        "cache_creation_input_tokens": 0,
+        "textract_pages": textract_pages,
+        "lambda_ms": 2000,
+        "lambda_memory_mb": 0,
+        "cost_usd": {
+            "model": round(model_usd, 8),
+            "textract": round(textract_usd, 8),
+            "lambda": 0.0,
+            "total": round(model_usd + textract_usd, 8),
+        },
+        "usd_per_eur": 1.0678,
+        "exchange_rate_date": "2026-12-23",
+        "price_dates": {"model": "2026-12-22", "textract": "2026-11-18", "lambda": "2026-12-10"},
+    })
+
+
+# 0.001665 USD / 1.0678 = 0.00155928 EUR; without a model answer 0.0015 USD = 0.00140476 EUR.
+COST_EUR = 0.00155928
+COST_EUR_NO_MODEL = 0.00140476
+
+
+def expected_record(fakes, document_id="single/INV-1001", fields=VALID_IT, **columns):
     """The result record as the handler builds it before storage."""
     record = {
-        "invoice_id": invoice_id,
-        "country": "IT",
-        "vat_rate": 0.22,
-        "vat_amount": 22.0,
-        "net_total": 100.0,
-        "total_amount": 122.0,
-        "currency": "EUR",
-        "supplier_vat_id": "IT01234567890",
+        "document_id": document_id,
+        "batch_id": document_id.split("/")[0],
+        "source_key": "raw/INV-1001.pdf",
+        "pack": "vat_invoice_eu",
+        "record_version": 3,
+        "decision": "approved",
         "status": "PASS",
         "reason": "Passed",
-        "ocr_text": "\n".join(fakes.ocr_lines)[:3000],
-        "timestamp": FIXED_TIMESTAMP,
-        "record_version": 2,
-        "pack": "vat_invoice_eu",
-        "decision": "approved",
+        "country": (fields or {}).get("country"),
+        "total_amount": (fields or {}).get("total_amount"),
+        "currency": (fields or {}).get("currency"),
+        "fields": json.dumps(fields) if fields is not None else None,
         "checks": VALID_CHECKS,
-        "evidence": evidence_json(VALID_IT),
+        "cost_eur": COST_EUR,
+        "usage": usage_json(),
+        "timestamp": FIXED_TIMESTAMP,
+        "ocr_text": "\n".join(fakes.ocr_lines)[:3000],
+        "evidence": evidence_json(fields or {}),
         "expires_at": EXPECTED_EXPIRES_AT,
     }
-    record.update(fields)
+    record.update(columns)
     return record
 
 
@@ -139,21 +179,24 @@ def test_valid_invoice_passes_and_is_stored_everywhere(pipeline):
     assert stored_item(fakes) == as_dynamo(record)
 
     # Parquet: one row, same values as the record without the text from the
-    # document and the expiry, uploaded under the prefix.
+    # document and the expiry, uploaded under the prefix and the batch.
     assert len(fakes.parquet_tables) == 1
     assert fakes.parquet_tables[0].to_pylist() == [parquet_row(record)]
     upload = fakes.s3.upload_fileobj.call_args
-    assert upload.args[1:] == (ENV["PARQUET_BUCKET"], "processed/parquet/INV-1001.parquet")
-    assert fakes.tmp_files == {}  # temporary file removed
+    assert upload.args[1:] == (
+        ENV["PARQUET_BUCKET"], "processed/parquet/single/INV-1001.parquet"
+    )
+    assert upload.args[0].getvalue() == b"PAR1-fake"  # built in memory, not in /tmp
 
     # Slack is off by default.
     fakes.ssm.get_parameter.assert_not_called()
     fakes.http.request.assert_not_called()
 
 
-def test_parquet_schema_v2_has_no_document_text(pipeline):
-    """Changed on purpose: ocr_text is no longer in Parquet; decision, rule results,
-    pack and record version are added. Evidence quotes stay in DynamoDB only."""
+def test_parquet_schema_v3_is_generic_and_has_no_document_text(pipeline):
+    """Changed on purpose (record v3): the invoice fields are one JSON column
+    (fields) plus the pack's summary columns; batch, source key, cost and usage
+    are added. No text from the document (ocr_text, evidence quotes) in Parquet."""
     fakes = pipeline.fakes
     fakes.model_text = model_answer()
 
@@ -161,22 +204,36 @@ def test_parquet_schema_v2_has_no_document_text(pipeline):
 
     schema = fakes.parquet_tables[0].schema
     assert [(f.name, str(f.type)) for f in schema] == [
-        ("invoice_id", "string"),
-        ("country", "string"),
-        ("vat_rate", "double"),
-        ("vat_amount", "double"),
-        ("net_total", "double"),
-        ("total_amount", "double"),
-        ("currency", "string"),
-        ("supplier_vat_id", "string"),
+        ("document_id", "string"),
+        ("batch_id", "string"),
+        ("source_key", "string"),
+        ("pack", "string"),
+        ("record_version", "int64"),
+        ("decision", "string"),
         ("status", "string"),
         ("reason", "string"),
-        ("timestamp", "string"),
-        ("record_version", "int64"),
-        ("pack", "string"),
-        ("decision", "string"),
+        ("country", "string"),
+        ("total_amount", "double"),
+        ("currency", "string"),
+        ("fields", "string"),
         ("checks", "string"),
+        ("cost_eur", "double"),
+        ("usage", "string"),
+        ("timestamp", "string"),
     ]
+
+
+def test_parquet_schema_is_the_same_after_a_failed_extraction(pipeline):
+    """Missing values are typed nulls, so every file has the same schema."""
+    fakes = pipeline.fakes
+    fakes.model_text = "not json"
+
+    pipeline.handler(s3_event(), None)
+
+    schema = fakes.parquet_tables[0].schema
+    assert str(schema.field("total_amount").type) == "double"
+    row = fakes.parquet_tables[0].to_pylist()[0]
+    assert row["fields"] is None and row["total_amount"] is None
 
 
 def test_textract_is_called_on_the_uploaded_object(pipeline):
@@ -188,7 +245,8 @@ def test_textract_is_called_on_the_uploaded_object(pipeline):
     fakes.textract.detect_document_text.assert_called_once_with(
         Document={"S3Object": {"Bucket": "b1", "Name": "raw/sub/INV-7.pdf"}}
     )
-    assert stored_item(fakes)["invoice_id"] == "INV-7"
+    assert stored_item(fakes)["document_id"] == "sub/INV-7"
+    assert stored_item(fakes)["batch_id"] == "sub"
 
 
 def test_bedrock_request_matches_golden(pipeline):
@@ -292,16 +350,16 @@ def test_swiss_invoice_with_che_country_is_normalised_to_ch(pipeline):
     pipeline.handler(s3_event(), None)
 
     assert without(stored_item(fakes), "checks", "evidence") == as_dynamo(
-        without(expected_record(
-            fakes,
-            supplier_vat_id="CHE-123.456.789 MWST",
-            country="CH",
-            vat_rate=0.081,
-            net_total=200.0,
-            vat_amount=16.2,
-            total_amount=216.2,
-            currency="CHF",
-        ), "checks", "evidence")
+        without(expected_record(fakes, fields={
+            **VALID_IT,
+            "supplier_vat_id": "CHE-123.456.789 MWST",
+            "country": "CH",
+            "vat_rate": 0.081,
+            "net_total": 200.0,
+            "vat_amount": 16.2,
+            "total_amount": 216.2,
+            "currency": "CHF",
+        }), "checks", "evidence")
     )
 
 
@@ -322,7 +380,7 @@ def test_swiss_vat_id_without_dash_passes(pipeline):
     item = stored_item(fakes)
     assert item["status"] == "PASS"
     assert item["reason"] == "Passed"
-    assert item["supplier_vat_id"] == "CHE123.456.789 MWST"
+    assert json.loads(item["fields"])["supplier_vat_id"] == "CHE123.456.789 MWST"
 
 
 # --- validation failures --------------------------------------------------------
@@ -389,15 +447,19 @@ def test_rule_failures_give_fail_with_decision_and_reason(pipeline, overrides, d
     assert item["reason"] == reason
 
 
-def test_missing_values_are_stored_as_na_or_left_out(pipeline):
+def test_missing_values_are_null_in_fields_and_left_out_of_summary_columns(pipeline):
+    """Changed on purpose (record v3): no "N/A" placeholder any more. A missing
+    value is null in the fields JSON; a missing summary column is not written."""
     fakes = pipeline.fakes
     fakes.model_text = model_answer(supplier_vat_id=None, currency=None)
 
     pipeline.handler(s3_event(), None)
 
     item = stored_item(fakes)
-    assert item["supplier_vat_id"] == "N/A"
-    assert item["currency"] == "N/A"
+    fields = json.loads(item["fields"])
+    assert fields["supplier_vat_id"] is None and fields["currency"] is None
+    assert "currency" not in item
+    assert "supplier_vat_id" not in item  # not a summary column
 
 
 def test_all_three_math_checks_fail_with_their_reasons(pipeline):
@@ -453,7 +515,7 @@ def test_math_is_skipped_when_a_number_is_missing_and_goes_to_review(pipeline):
     assert fakes.parquet_tables[0].to_pylist()[0]["total_amount"] is None
 
 
-def test_pdf_extension_is_removed_from_invoice_id_in_any_letter_case(pipeline):
+def test_pdf_extension_is_removed_from_document_id_in_any_letter_case(pipeline):
     """Changed on purpose: v3 removed only a lower-case ".pdf" (anywhere in the
     name); now only the trailing extension is removed, in any letter case."""
     fakes = pipeline.fakes
@@ -461,21 +523,83 @@ def test_pdf_extension_is_removed_from_invoice_id_in_any_letter_case(pipeline):
 
     pipeline.handler(s3_event(key="raw/INV-1.PDF"), None)
 
-    assert stored_item(fakes)["invoice_id"] == "INV-1"
+    assert stored_item(fakes)["document_id"] == "single/INV-1"
     upload = fakes.s3.upload_fileobj.call_args
-    assert upload.args[2] == "processed/parquet/INV-1.parquet"
+    assert upload.args[2] == "processed/parquet/single/INV-1.parquet"
 
 
-def test_object_key_is_used_as_received_without_url_decoding(pipeline):
+def test_object_key_is_url_decoded(pipeline):
+    """Changed on purpose: S3 events carry the key URL-encoded ("+" for a space);
+    v3 used it as received, so Textract was asked for an object that does not exist."""
     fakes = pipeline.fakes
     fakes.model_text = model_answer()
 
-    pipeline.handler(s3_event(key="raw/My+Invoice%201.pdf"), None)
+    pipeline.handler(s3_event(key="raw/b-1/My+Invoice%201.pdf"), None)
 
     fakes.textract.detect_document_text.assert_called_once_with(
-        Document={"S3Object": {"Bucket": "test-invoice-bucket", "Name": "raw/My+Invoice%201.pdf"}}
+        Document={"S3Object": {"Bucket": "test-invoice-bucket", "Name": "raw/b-1/My Invoice 1.pdf"}}
     )
-    assert stored_item(fakes)["invoice_id"] == "My+Invoice%201"
+    item = stored_item(fakes)
+    assert item["document_id"] == "b-1/My Invoice 1"
+    assert item["source_key"] == "raw/b-1/My Invoice 1.pdf"
+
+
+@pytest.mark.parametrize(
+    "key, batch_id, document_id",
+    [
+        ("raw/INV-1001.pdf", "single", "single/INV-1001"),
+        ("raw/2026-12-24_a1/INV-1001.pdf", "2026-12-24_a1", "2026-12-24_a1/INV-1001"),
+    ],
+)
+def test_batch_id_comes_from_the_upload_folder(pipeline, key, batch_id, document_id):
+    fakes = pipeline.fakes
+    fakes.model_text = model_answer()
+
+    pipeline.handler(s3_event(key=key), None)
+
+    item = stored_item(fakes)
+    assert (item["batch_id"], item["document_id"], item["source_key"]) == (
+        batch_id, document_id, key
+    )
+
+
+def test_same_file_in_two_batches_gives_two_records(pipeline):
+    """The batch is part of the document ID: re-uploading the same invoices in a
+    new batch processes them again instead of overwriting the old record."""
+    fakes = pipeline.fakes
+    fakes.model_text = model_answer()
+
+    pipeline.handler(s3_event(key="raw/batch-1/INV-1001.pdf"), None)
+    pipeline.handler(s3_event(key="raw/batch-2/INV-1001.pdf"), None)
+
+    ids = [c.kwargs["Item"]["document_id"] for c in fakes.table.put_item.call_args_list]
+    assert ids == ["batch-1/INV-1001", "batch-2/INV-1001"]
+    assert fakes.bedrock.invoke_model.call_count == 2
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "raw/a/b/INV-1.pdf",         # folder too deep
+        "raw/bad batch!/INV-1.pdf",  # batch ID with characters outside A-Z a-z 0-9 - _
+        "raw/-batch/INV-1.pdf",      # batch ID must start with a letter or digit
+        "raw/" + "b" * 65 + "/INV-1.pdf",  # batch ID longer than 64
+        "raw/batch/.pdf",            # no file name
+        "other/INV-1.pdf",           # outside raw/
+    ],
+)
+def test_invalid_object_key_is_skipped_with_a_warning(pipeline, key, caplog):
+    fakes = pipeline.fakes
+
+    response = pipeline.handler(s3_event(key=key), None)
+
+    assert response == {"statusCode": 400, "body": "Invalid object key"}
+    warnings = [r for r in caplog.records if r.levelname == "WARNING"]
+    assert len(warnings) == 1 and key in warnings[0].getMessage()
+    fakes.s3.get_object.assert_not_called()
+    fakes.textract.detect_document_text.assert_not_called()
+    fakes.bedrock.invoke_model.assert_not_called()
+    fakes.table.put_item.assert_not_called()
 
 
 def test_only_the_first_record_of_the_event_is_processed(pipeline):
@@ -487,28 +611,26 @@ def test_only_the_first_record_of_the_event_is_processed(pipeline):
     pipeline.handler(event, None)
 
     assert fakes.textract.detect_document_text.call_count == 1
-    assert stored_item(fakes)["invoice_id"] == "FIRST"
+    assert stored_item(fakes)["document_id"] == "single/FIRST"
 
 
 # --- model failures -------------------------------------------------------------
 
 
-def _assert_ai_failure_record(fakes):
+def _assert_ai_failure_record(fakes, model_answered=True):
+    """Changed on purpose (record v3): no fields and no summary columns instead of
+    "N/A" and 0.0. The tokens of an unusable answer are still counted in the cost."""
     assert stored_item(fakes) == as_dynamo(
         expected_record(
             fakes,
-            country="N/A",
-            vat_rate=0.0,
-            vat_amount=0.0,
-            net_total=0.0,
-            total_amount=0.0,
-            currency="N/A",
-            supplier_vat_id="N/A",
+            fields=None,
             status="FAIL",
             reason="AI Extraction Failed",
             decision="review",
             checks="[]",
             evidence="{}",
+            cost_eur=COST_EUR if model_answered else COST_EUR_NO_MODEL,
+            usage=usage_json(model=model_answered),
         )
     )
 
@@ -530,7 +652,7 @@ def test_bedrock_error_fails_the_invoice(pipeline):
     response = pipeline.handler(s3_event(), None)
 
     assert response == OK_RESPONSE
-    _assert_ai_failure_record(fakes)
+    _assert_ai_failure_record(fakes, model_answered=False)  # only Textract is paid
 
 
 def test_empty_model_object_counts_as_failure(pipeline):
@@ -614,7 +736,7 @@ def test_parquet_upload_error_is_logged_and_processing_continues(make_pipeline, 
     response = pipeline.handler(s3_event(), None)
 
     assert response == OK_RESPONSE
-    assert fakes.tmp_files == {"/tmp/INV-1001.parquet": b"PAR1-fake"}  # not removed on error
+    fakes.table.put_item.assert_called_once()
     fakes.http.request.assert_called_once()
 
 
@@ -652,13 +774,13 @@ def test_slack_message_is_sent_when_configured(make_pipeline, monkeypatch):
         "POST",
         fakes.slack_url,
         body=json.dumps(
-            {"text": "Invoice INV-1001 | IT | rejected | Invalid VAT rate 0.19 for country IT"}
+            {"text": "Document single/INV-1001 | rejected | Invalid VAT rate 0.19 for country IT"}
         ).encode(),
         headers={"Content-Type": "application/json"},
     )
 
 
-def test_slack_message_after_ai_failure_uses_raw_country(make_pipeline, monkeypatch):
+def test_slack_message_after_ai_failure(make_pipeline, monkeypatch):
     monkeypatch.setenv("SLACK_PARAMETER_NAME", "/docai/dev/slack-webhook")
     pipeline = make_pipeline()
     fakes = pipeline.fakes
@@ -667,7 +789,7 @@ def test_slack_message_after_ai_failure_uses_raw_country(make_pipeline, monkeypa
     pipeline.handler(s3_event(), None)
 
     sent = json.loads(fakes.http.request.call_args.kwargs["body"])
-    assert sent == {"text": "Invoice INV-1001 | None | review | AI Extraction Failed"}
+    assert sent == {"text": "Document single/INV-1001 | review | AI Extraction Failed"}
 
 
 def test_slack_errors_do_not_stop_processing(make_pipeline, monkeypatch):
