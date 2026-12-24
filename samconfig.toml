@@ -9,9 +9,15 @@ version = 0.1
 stack_name = "docai-dev"
 region = "eu-central-1"
 profile = "docai-dev"
+
+# The source template is read by build and validate only. Deploy reads the built
+# template (.aws-sam/build/template.yaml, the default), which holds the packaged
+# dependencies; a template_file in the global section would deploy the raw source.
+[dev.build.parameters]
 template_file = "infra/template.yaml"
 
 [dev.validate.parameters]
+template_file = "infra/template.yaml"
 lint = true
 
 [dev.deploy.parameters]
