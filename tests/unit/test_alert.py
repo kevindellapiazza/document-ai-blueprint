@@ -32,11 +32,25 @@ def image(decision, reason, checks="[]"):
     }
 
 
-def stream_event(*images, event_name="INSERT"):
+def stream_event(*images, event_name="INSERT", old_image=None):
+    def change(img):
+        change = {"NewImage": img}
+        if old_image is not None:
+            change["OldImage"] = old_image
+        return change
+
     return {"Records": [
-        {"eventID": f"e{i}", "eventName": event_name, "dynamodb": {"NewImage": img}}
+        {"eventID": f"e{i}", "eventName": event_name, "dynamodb": change(img)}
         for i, img in enumerate(images)
     ]}
+
+
+# The worker's claim, replaced by the result (see engine.idempotency).
+CLAIM_IMAGE = {
+    "document_id": {"S": "b-1/INV-1001"},
+    "state": {"S": "processing"},
+    "content_hash": {"S": "abc"},
+}
 
 
 @pytest.fixture
@@ -104,9 +118,55 @@ def test_approved_document_gets_no_email(alert):
     alert.ses_fake.send_email.assert_not_called()
 
 
-def test_only_new_records_send_an_email(alert):
-    """A later change to a record (for example a person's review) sends nothing."""
+@pytest.mark.parametrize("decision", ["review", "rejected"])
+def test_result_stored_over_the_claim_sends_an_email(alert, decision):
+    """The worker's final write replaces its claim: a MODIFY from "processing"."""
+    event = stream_event(image(decision, "x", CHECKS_REJECTED), event_name="MODIFY",
+                         old_image=CLAIM_IMAGE)
+
+    alert.lambda_handler(event, None)
+
+    assert alert.ses_fake.send_email.call_count == 1
+
+
+@pytest.mark.parametrize("decision", ["approved", "rejected"])
+def test_person_changing_a_decision_in_the_console_sends_nothing(alert, decision):
+    """The record was already done: a person approves or rejects it later."""
+    old = {**image("review", "x"), "state": {"S": "done"}}
+    event = stream_event(image(decision, "x", CHECKS_REJECTED), event_name="MODIFY",
+                         old_image=old)
+
+    alert.lambda_handler(event, None)
+
+    alert.ses_fake.send_email.assert_not_called()
+
+
+def test_modify_without_old_image_sends_nothing(alert):
     alert.lambda_handler(stream_event(image("review", "x"), event_name="MODIFY"), None)
+    alert.ses_fake.send_email.assert_not_called()
+
+
+def test_record_deleted_by_ttl_sends_nothing(alert):
+    """DynamoDB deletes an expired record: a REMOVE event with the old image."""
+    old = {**image("review", "x"), "state": {"S": "done"}}
+    event = {"Records": [{
+        "eventID": "e0", "eventName": "REMOVE",
+        "userIdentity": {"type": "Service", "principalId": "dynamodb.amazonaws.com"},
+        "dynamodb": {"OldImage": old},
+    }]}
+
+    alert.lambda_handler(event, None)
+
+    alert.ses_fake.send_email.assert_not_called()
+
+
+def test_new_claim_over_a_done_record_sends_nothing(alert):
+    """A replaced file in the same batch: the new claim has no decision yet."""
+    old = {**image("review", "x"), "state": {"S": "done"}}
+    event = stream_event(CLAIM_IMAGE, event_name="MODIFY", old_image=old)
+
+    alert.lambda_handler(event, None)
+
     alert.ses_fake.send_email.assert_not_called()
 
 

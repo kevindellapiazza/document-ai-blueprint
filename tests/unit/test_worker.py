@@ -16,9 +16,15 @@ from the document in Parquet. PASS/FAIL is kept, derived from the decision:
 only an approved document is PASS. Record version 3 (changed on purpose): the
 same columns for every pack, with the extracted fields as JSON plus the pack's
 summary columns, a document ID that holds the batch, and the cost per document.
+Queue and claim (changed on purpose): the handler takes SQS messages carrying the
+S3 notification and returns the failed message IDs instead of raising; each
+document is claimed in the status table before any paid call, so the table gets
+two writes (the claim, then the final record with state "done" and the file
+hash); batch_id is the Parquet folder (batch_id=<batch>/) instead of a column.
 The pack's own extractor ("claude_pdf") is covered in test_worker_claude_pdf.py.
 """
 
+import hashlib
 import json
 import os
 from decimal import Decimal
@@ -26,11 +32,18 @@ from pathlib import Path
 
 import pytest
 
-from conftest import ENV, EXPECTED_EXPIRES_AT, FIXED_TIMESTAMP, answer_json, evidence_json
+from conftest import (
+    ENV,
+    EXPECTED_EXPIRES_AT,
+    FIXED_TIMESTAMP,
+    answer_json,
+    evidence_json,
+    sqs_event,
+)
 
 GOLDEN_DIR = Path(__file__).resolve().parents[1] / "golden"
-TWO_MB = 2 * 1024 * 1024
-# The "haiku" alias of config/models.yaml, through the EU inference profile.
+FOUR_MB = 4 * 1024 * 1024
+# The "haiku" alias of src/config/models.yaml, through the EU inference profile.
 HAIKU_PROFILE_ID = "eu.anthropic.claude-haiku-5-5"
 
 VALID_IT = {
@@ -44,12 +57,13 @@ VALID_IT = {
 }
 
 
+def s3_record(key="raw/INV-1001.pdf", size=50_000, bucket="test-invoice-bucket"):
+    return {"bucket": {"name": bucket}, "object": {"key": key, "size": size}}
+
+
 def s3_event(key="raw/INV-1001.pdf", size=50_000, bucket="test-invoice-bucket"):
-    return {
-        "Records": [
-            {"s3": {"bucket": {"name": bucket}, "object": {"key": key, "size": size}}}
-        ]
-    }
+    """An SQS event whose message carries the S3 notification of one upload."""
+    return sqs_event(s3_record(key, size, bucket))
 
 
 def model_answer(**overrides):
@@ -59,9 +73,15 @@ def model_answer(**overrides):
 
 
 def stored_item(fakes):
-    """The single item written to DynamoDB."""
-    assert fakes.table.put_item.call_count == 1
+    """The final record written to DynamoDB, after the claim."""
+    assert fakes.table.put_item.call_count == 2
     return fakes.table.put_item.call_args.kwargs["Item"]
+
+
+def final_items(fakes):
+    """Final records (state "done") written to DynamoDB, claims left out."""
+    items = [c.kwargs["Item"] for c in fakes.table.put_item.call_args_list]
+    return [i for i in items if i["state"] == "done"]
 
 
 # Rule results of VALID_IT, as stored in the "checks" column.
@@ -79,9 +99,9 @@ VALID_CHECKS = json.dumps([
 ])
 
 # Kept in DynamoDB only.
-DYNAMODB_ONLY = ("ocr_text", "evidence", "expires_at")
+DYNAMODB_ONLY = ("ocr_text", "evidence", "expires_at", "content_hash", "state")
 
-# Cost of one document, computed by hand from config/pricing.yaml. The fake
+# Cost of one document, computed by hand from src/config/pricing.yaml. The fake
 # Bedrock answer uses 1,000 input and 100 output tokens on Claude Haiku 5.5
 # (0.11 and 0.55 USD per million): 0.000110 + 0.000055 = 0.000165 USD. Textract:
 # 0.0015 USD per page. Lambda: no context in these tests, so 0. EUR = USD / 1.0678.
@@ -141,13 +161,16 @@ def expected_record(fakes, document_id="single/INV-1001", fields=VALID_IT, **col
         "ocr_text": "\n".join(fakes.ocr_lines)[:3000],
         "evidence": evidence_json(fields or {}),
         "expires_at": EXPECTED_EXPIRES_AT,
+        "content_hash": hashlib.sha256(fakes.pdf_bytes).hexdigest(),
+        "state": "done",
     }
     record.update(columns)
     return record
 
 
 def parquet_row(record):
-    return {k: v for k, v in record.items() if k not in DYNAMODB_ONLY}
+    """Parquet: no DynamoDB-only columns, and batch_id is the folder name."""
+    return {k: v for k, v in record.items() if k not in (*DYNAMODB_ONLY, "batch_id")}
 
 
 def without(item, *keys):
@@ -162,7 +185,9 @@ def as_dynamo(record):
     }
 
 
-OK_RESPONSE = {"statusCode": 200, "body": json.dumps("Validation complete")}
+# No failed message: SQS deletes the message.
+OK_RESPONSE = {"batchItemFailures": []}
+FAILED_RESPONSE = {"batchItemFailures": [{"itemIdentifier": "m-1"}]}
 
 
 # --- happy path ---------------------------------------------------------------
@@ -184,7 +209,7 @@ def test_valid_invoice_passes_and_is_stored_everywhere(pipeline):
     assert fakes.parquet_tables[0].to_pylist() == [parquet_row(record)]
     upload = fakes.s3.upload_fileobj.call_args
     assert upload.args[1:] == (
-        ENV["PARQUET_BUCKET"], "processed/parquet/single/INV-1001.parquet"
+        ENV["PARQUET_BUCKET"], "processed/parquet/batch_id=single/INV-1001.parquet"
     )
     assert upload.args[0].getvalue() == b"PAR1-fake"  # built in memory, not in /tmp
 
@@ -195,8 +220,9 @@ def test_valid_invoice_passes_and_is_stored_everywhere(pipeline):
 
 def test_parquet_schema_v3_is_generic_and_has_no_document_text(pipeline):
     """Changed on purpose (record v3): the invoice fields are one JSON column
-    (fields) plus the pack's summary columns; batch, source key, cost and usage
-    are added. No text from the document (ocr_text, evidence quotes) in Parquet."""
+    (fields) plus the pack's summary columns; source key, cost and usage are
+    added. No text from the document (ocr_text, evidence quotes) in Parquet.
+    batch_id is the folder name (Glue/Athena partition), not a column in the file."""
     fakes = pipeline.fakes
     fakes.model_text = model_answer()
 
@@ -205,7 +231,6 @@ def test_parquet_schema_v3_is_generic_and_has_no_document_text(pipeline):
     schema = fakes.parquet_tables[0].schema
     assert [(f.name, str(f.type)) for f in schema] == [
         ("document_id", "string"),
-        ("batch_id", "string"),
         ("source_key", "string"),
         ("pack", "string"),
         ("record_version", "int64"),
@@ -525,7 +550,7 @@ def test_pdf_extension_is_removed_from_document_id_in_any_letter_case(pipeline):
 
     assert stored_item(fakes)["document_id"] == "single/INV-1"
     upload = fakes.s3.upload_fileobj.call_args
-    assert upload.args[2] == "processed/parquet/single/INV-1.parquet"
+    assert upload.args[2] == "processed/parquet/batch_id=single/INV-1.parquet"
 
 
 def test_object_key_is_url_decoded(pipeline):
@@ -572,7 +597,7 @@ def test_same_file_in_two_batches_gives_two_records(pipeline):
     pipeline.handler(s3_event(key="raw/batch-1/INV-1001.pdf"), None)
     pipeline.handler(s3_event(key="raw/batch-2/INV-1001.pdf"), None)
 
-    ids = [c.kwargs["Item"]["document_id"] for c in fakes.table.put_item.call_args_list]
+    ids = [item["document_id"] for item in final_items(fakes)]
     assert ids == ["batch-1/INV-1001", "batch-2/INV-1001"]
     assert fakes.bedrock.invoke_model.call_count == 2
 
@@ -593,7 +618,7 @@ def test_invalid_object_key_is_skipped_with_a_warning(pipeline, key, caplog):
 
     response = pipeline.handler(s3_event(key=key), None)
 
-    assert response == {"statusCode": 400, "body": "Invalid object key"}
+    assert response == OK_RESPONSE  # skipped: the message is not retried
     warnings = [r for r in caplog.records if r.levelname == "WARNING"]
     assert len(warnings) == 1 and key in warnings[0].getMessage()
     fakes.s3.get_object.assert_not_called()
@@ -602,16 +627,16 @@ def test_invalid_object_key_is_skipped_with_a_warning(pipeline, key, caplog):
     fakes.table.put_item.assert_not_called()
 
 
-def test_only_the_first_record_of_the_event_is_processed(pipeline):
+def test_every_record_of_a_message_is_processed(pipeline):
+    """Changed on purpose: v3 processed only the first record of an S3 event."""
     fakes = pipeline.fakes
     fakes.model_text = model_answer()
-    event = s3_event(key="raw/FIRST.pdf")
-    event["Records"].append(s3_event(key="raw/SECOND.pdf")["Records"][0])
+    event = sqs_event(s3_record(key="raw/FIRST.pdf"), s3_record(key="raw/SECOND.pdf"))
 
     pipeline.handler(event, None)
 
-    assert fakes.textract.detect_document_text.call_count == 1
-    assert stored_item(fakes)["document_id"] == "single/FIRST"
+    assert fakes.textract.detect_document_text.call_count == 2
+    assert [i["document_id"] for i in final_items(fakes)] == ["single/FIRST", "single/SECOND"]
 
 
 # --- model failures -------------------------------------------------------------
@@ -646,8 +671,9 @@ def test_model_answer_that_is_not_json_fails_the_invoice(pipeline):
 
 
 def test_bedrock_error_fails_the_invoice(pipeline):
+    """A model error that is not transient (see test_worker_queue for throttling)."""
     fakes = pipeline.fakes
-    fakes.bedrock.invoke_model.side_effect = RuntimeError("throttled")
+    fakes.bedrock.invoke_model.side_effect = RuntimeError("model broke")
 
     response = pipeline.handler(s3_event(), None)
 
@@ -667,35 +693,38 @@ def test_empty_model_object_counts_as_failure(pipeline):
 # --- input checks ---------------------------------------------------------------
 
 
-def test_file_over_2_mb_is_skipped_without_any_aws_call(pipeline):
+def test_file_over_4_mb_is_skipped_without_any_aws_call(pipeline):
+    """Changed on purpose: the limit is 4 MB (MAX_FILE_SIZE_MB), was 2 MB."""
     fakes = pipeline.fakes
 
-    response = pipeline.handler(s3_event(size=TWO_MB + 1), None)
+    response = pipeline.handler(s3_event(size=FOUR_MB + 1), None)
 
-    assert response == {"statusCode": 400, "body": "File too large"}
+    assert response == OK_RESPONSE
     fakes.s3.get_object.assert_not_called()
     fakes.textract.detect_document_text.assert_not_called()
     fakes.table.put_item.assert_not_called()
 
 
-def test_file_of_exactly_2_mb_is_processed(pipeline):
+def test_file_of_exactly_4_mb_is_processed(pipeline):
     fakes = pipeline.fakes
     fakes.model_text = model_answer()
 
-    response = pipeline.handler(s3_event(size=TWO_MB), None)
+    response = pipeline.handler(s3_event(size=FOUR_MB), None)
 
     assert response == OK_RESPONSE
 
 
 def test_file_that_is_not_a_pdf_is_skipped(pipeline):
+    """Changed on purpose: the file is read once (full read, it is reused for the
+    page count and the hash) instead of a 5-byte range read."""
     fakes = pipeline.fakes
-    fakes.pdf_header = b"\x89PNG"
+    fakes.pdf_bytes = b"\x89PNG\r\n"
 
     response = pipeline.handler(s3_event(), None)
 
-    assert response == {"statusCode": 400, "body": "Invalid file type"}
+    assert response == OK_RESPONSE
     fakes.s3.get_object.assert_called_once_with(
-        Bucket="test-invoice-bucket", Key="raw/INV-1001.pdf", Range="bytes=0-4"
+        Bucket="test-invoice-bucket", Key="raw/INV-1001.pdf"
     )
     fakes.textract.detect_document_text.assert_not_called()
     fakes.table.put_item.assert_not_called()
@@ -704,25 +733,31 @@ def test_file_that_is_not_a_pdf_is_skipped(pipeline):
 # --- AWS errors -----------------------------------------------------------------
 
 
-def test_textract_error_is_raised_and_nothing_is_stored(pipeline):
+def test_textract_error_fails_the_message_and_no_result_is_stored(pipeline, caplog):
+    """Changed on purpose: the error is reported as a failed message (SQS retries
+    it) instead of raised; only the claim was written, which a retry can take
+    over once it is stale."""
     fakes = pipeline.fakes
     fakes.textract.detect_document_text.side_effect = RuntimeError("textract down")
 
-    with pytest.raises(RuntimeError, match="textract down"):
-        pipeline.handler(s3_event(), None)
+    response = pipeline.handler(s3_event(), None)
 
+    assert response == FAILED_RESPONSE
+    assert "textract down" in caplog.text
     fakes.bedrock.invoke_model.assert_not_called()
-    fakes.table.put_item.assert_not_called()
+    assert fakes.table.put_item.call_count == 1  # the claim only
+    assert final_items(fakes) == []
 
 
-def test_dynamodb_error_is_raised(pipeline):
+def test_dynamodb_error_fails_the_message(pipeline):
+    """Changed on purpose: reported as a failed message instead of raised."""
     fakes = pipeline.fakes
     fakes.model_text = model_answer()
-    fakes.table.put_item.side_effect = RuntimeError("dynamodb down")
+    fakes.table.put_item.side_effect = [None, RuntimeError("dynamodb down")]
 
-    with pytest.raises(RuntimeError, match="dynamodb down"):
-        pipeline.handler(s3_event(), None)
+    response = pipeline.handler(s3_event(), None)
 
+    assert response == FAILED_RESPONSE
     fakes.s3.upload_fileobj.assert_not_called()
 
 
@@ -736,7 +771,7 @@ def test_parquet_upload_error_is_logged_and_processing_continues(make_pipeline, 
     response = pipeline.handler(s3_event(), None)
 
     assert response == OK_RESPONSE
-    fakes.table.put_item.assert_called_once()
+    assert len(final_items(fakes)) == 1
     fakes.http.request.assert_called_once()
 
 
@@ -864,8 +899,8 @@ def test_slack_errors_do_not_stop_processing(make_pipeline, monkeypatch):
 
 
 def test_rates_table_is_not_read_from_s3_and_slack_url_is_read_once(make_pipeline, monkeypatch):
-    """Changed on purpose: the rates table comes from the pack, so no S3 read at all
-    (v3 read it once per container). The Slack URL is still read once."""
+    """Changed on purpose: the rates table comes from the pack, so it is never read
+    from S3 (v3 read it once per container). The Slack URL is still read once."""
     monkeypatch.setenv("SLACK_PARAMETER_NAME", "/docai/dev/slack-webhook")
     pipeline = make_pipeline()
     fakes = pipeline.fakes
@@ -874,9 +909,8 @@ def test_rates_table_is_not_read_from_s3_and_slack_url_is_read_once(make_pipelin
     pipeline.handler(s3_event(key="raw/A.pdf"), None)
     pipeline.handler(s3_event(key="raw/B.pdf"), None)
 
-    full_reads = [
-        c for c in fakes.s3.get_object.call_args_list if "Range" not in c.kwargs
-    ]
-    assert full_reads == []
+    # Only the uploaded documents are read (once each), never a rates table.
+    read_keys = [c.kwargs["Key"] for c in fakes.s3.get_object.call_args_list]
+    assert read_keys == ["raw/A.pdf", "raw/B.pdf"]
     assert fakes.ssm.get_parameter.call_count == 1
     assert fakes.http.request.call_count == 2

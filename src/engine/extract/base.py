@@ -9,7 +9,7 @@ Flow for one document:
 """
 
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Protocol
 
 from engine import aws
@@ -24,10 +24,14 @@ class SourceDocument:
     key: str
     # Set by a preprocessing step that rewrites the file; None means "the object in S3".
     content: bytes | None = None
+    # The object in S3 as the worker already read it, so it is not read twice.
+    original: bytes | None = field(default=None, repr=False)
 
     def read_bytes(self) -> bytes:
         if self.content is not None:
             return self.content
+        if self.original is not None:
+            return self.original
         response = aws.s3().get_object(Bucket=self.bucket, Key=self.key)
         return response["Body"].read()
 
@@ -88,6 +92,9 @@ class ExtractionError(Exception):
 
 class Extractor(Protocol):
     name: str
+    # Most pages the extractor can read in one document; None means no limit of
+    # its own (the worker's page limit still applies).
+    max_pages: int | None
 
     def extract(self, doc: SourceDocument, task: ExtractionTask) -> ExtractionResult:
         """Return the fields, or raise ExtractionError when the model step fails.

@@ -16,6 +16,7 @@ from pathlib import Path
 from unittest import mock
 
 import pytest
+from pypdf import PdfWriter
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PACKS_DIR = REPO_ROOT / "packs"
@@ -44,6 +45,25 @@ EXPECTED_EXPIRES_AT = FIXED_EPOCH + 30 * 86400
 FIXED_RUN_MS = 2000
 
 
+def make_pdf(pages: int = 1) -> bytes:
+    """A real PDF with blank pages, so the page count check reads it."""
+    writer = PdfWriter()
+    for _ in range(pages):
+        writer.add_blank_page(width=595, height=842)  # A4 in points
+    buffer = io.BytesIO()
+    writer.write(buffer)
+    return buffer.getvalue()
+
+
+ONE_PAGE_PDF = make_pdf(1)
+
+
+def sqs_event(*s3_records, message_id="m-1"):
+    """An SQS event with one message carrying an S3 notification."""
+    body = {"Records": [{"s3": r} for r in s3_records]}
+    return {"Records": [{"messageId": message_id, "body": json.dumps(body)}]}
+
+
 def evidence_json(fields: dict) -> str:
     """The evidence column of the record for an answer made by answer_json."""
     return json.dumps(
@@ -60,19 +80,23 @@ def answer_json(fields: dict) -> str:
 class FakeAws:
     """In-memory stand-ins for the AWS clients the pipeline uses.
 
-    Tests change the plain attributes (pdf_header, ocr_lines, model_text, ...)
+    Tests change the plain attributes (pdf_bytes, ocr_lines, model_text, ...)
     to shape what the fake services return.
     """
 
     def __init__(self):
-        self.pdf_header = b"%PDF-"
-        self.pdf_bytes = b"%PDF-1.7 fake invoice"
+        self.pdf_bytes = ONE_PAGE_PDF
+        # Keys returned by the S3 list call of the batch limit check.
+        self.listed_keys = []
         self.ocr_lines = ["Invoice INV-1001", "Total 122.00 EUR"]
         self.model_text = "{}"
         self.slack_url = "https://hooks.slack.test/T000/B000/XXXX"
 
         self.s3 = mock.Mock(name="s3")
         self.s3.get_object.side_effect = self._get_object
+        self.s3.list_objects_v2.side_effect = lambda **kw: {
+            "Contents": [{"Key": k} for k in self.listed_keys]
+        }
         self.textract = mock.Mock(name="textract")
         self.textract.detect_document_text.side_effect = self._detect_document_text
         self.bedrock = mock.Mock(name="bedrock")
@@ -90,9 +114,7 @@ class FakeAws:
 
     # --- fake service calls -------------------------------------------------
 
-    def _get_object(self, Bucket, Key, Range=None):
-        if Range is not None:
-            return {"Body": io.BytesIO(self.pdf_header)}
+    def _get_object(self, Bucket, Key):
         return {"Body": io.BytesIO(self.pdf_bytes)}  # the uploaded document
 
     def _detect_document_text(self, Document):
@@ -128,12 +150,11 @@ class FakeAws:
 class Pipeline:
     """What the tests drive: the handler plus the pure helpers."""
 
-    def __init__(self, fakes, handler, pack, is_valid_pdf):
+    def __init__(self, fakes, handler, pack):
         self.fakes = fakes
         self.handler = handler
         self.pack = pack
         self.rules = pack.rules_module  # the pack's rules.py
-        self.is_valid_pdf = is_valid_pdf
 
     def validate_vat_format(self, vid, country):
         return self.rules.validate_vat_format(vid, country)
@@ -154,7 +175,6 @@ def _fresh_engine():
         "store": importlib.import_module("engine.store"),
         "notify": importlib.import_module("engine.notify"),
         "packs": importlib.import_module("engine.packs"),
-        "ingestion": importlib.import_module("engine.ingestion"),
     }
 
 
@@ -192,7 +212,6 @@ def _load_pipeline(monkeypatch, fakes):
         fakes=fakes,
         handler=m["worker"].lambda_handler,
         pack=m["packs"].load_pack(ENV["PACK"]),
-        is_valid_pdf=m["ingestion"].is_valid_pdf,
     )
 
 

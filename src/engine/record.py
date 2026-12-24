@@ -10,8 +10,9 @@ columns ("summary_columns" in pack.yaml) for charts and SQL queries.
 #    batch, batch_id, source_key, cost_eur and usage.
 RECORD_VERSION = 3
 
-# Columns written to Parquet, in order, with their Arrow type. The pack's summary
-# columns are inserted after "reason".
+# Columns of the record, in order, with their Arrow type. The pack's summary
+# columns are inserted after "reason". In Parquet, batch_id is the folder name
+# (PARTITION_COLUMN), not a column inside the file.
 BASE_COLUMNS_BEFORE_SUMMARY = (
     ("document_id", "string"),
     ("batch_id", "string"),
@@ -31,9 +32,14 @@ BASE_COLUMNS_AFTER_SUMMARY = (
 )
 
 # Kept in DynamoDB only, never in Parquet: text copied from the document
-# (OCR text, evidence quotes) and the DynamoDB expiry time. DynamoDB deletes the
-# record when it expires, so document text lives as long as the document itself.
-DYNAMODB_ONLY_COLUMNS = ("ocr_text", "evidence", "expires_at")
+# (OCR text, evidence quotes), the DynamoDB expiry time, and the processing state
+# with the file hash (see engine.idempotency). DynamoDB deletes the record when it
+# expires, so document text lives as long as the document itself.
+DYNAMODB_ONLY_COLUMNS = ("ocr_text", "evidence", "expires_at", "content_hash", "state")
+
+# Parquet files are written under <prefix>batch_id=<batch>/: Glue and Athena read
+# the folder name as a partition column with this name.
+PARTITION_COLUMN = "batch_id"
 
 # Names a pack cannot use for a summary column.
 RESERVED_COLUMNS = frozenset(
@@ -50,7 +56,9 @@ SUMMARY_COLUMN_TYPES = {
 
 
 def parquet_columns(summary_columns) -> list[tuple[str, str]]:
-    """(name, Arrow type) of every Parquet column, for a pack's summary columns
-    given as (name, JSON Schema type) pairs."""
+    """(name, Arrow type) of every column inside a Parquet file, for a pack's
+    summary columns given as (name, JSON Schema type) pairs. The partition column
+    (batch_id) is left out: it is the folder name."""
     summary = [(name, SUMMARY_COLUMN_TYPES[json_type]) for name, json_type in summary_columns]
-    return [*BASE_COLUMNS_BEFORE_SUMMARY, *summary, *BASE_COLUMNS_AFTER_SUMMARY]
+    columns = [*BASE_COLUMNS_BEFORE_SUMMARY, *summary, *BASE_COLUMNS_AFTER_SUMMARY]
+    return [(name, t) for name, t in columns if name != PARTITION_COLUMN]

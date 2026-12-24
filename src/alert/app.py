@@ -1,8 +1,11 @@
 """Alert Lambda: one email per document that needs a person.
 
-Triggered by the DynamoDB stream of the results table, for new records whose
-decision is "review" (to check) or "rejected". Approved documents get no email
-(Slack only). The email carries the document ID, batch, pack, decision and the
+Triggered by the DynamoDB stream of the results table when the worker stores
+a result whose decision is "review" (to check) or "rejected": the record goes
+from state "processing" (the worker's claim) to a decision. Approved documents
+get no email (Slack only). No email either when a person changes a decision
+later (the record was no longer "processing") or when DynamoDB deletes an
+expired record. The email carries the document ID, batch, pack, decision and the
 reasons. A reason may contain an extracted value (for example a VAT rate); the
 email never contains evidence quotes or text from the document, and nothing
 from the record is logged.
@@ -20,6 +23,7 @@ logger.setLevel(logging.INFO)
 
 REVIEW = "review"
 REJECTED = "rejected"
+PROCESSING = "processing"  # state of the worker's claim, before the result
 
 
 @cache
@@ -82,10 +86,23 @@ def build_email(image: dict) -> tuple[str, str] | None:
     return subject, body
 
 
+def is_new_result(record: dict) -> bool:
+    """True when the stream record is the worker storing a result: a claim in
+    "processing" replaced by a record with a decision (or, for records written
+    without a claim, a new record). False for later changes and deletions."""
+    event_name = record.get("eventName")
+    if event_name == "INSERT":
+        return True
+    if event_name != "MODIFY":
+        return False  # REMOVE: expired (TTL) or deleted record
+    old = record.get("dynamodb", {}).get("OldImage") or {}
+    return _text(old, "state") == PROCESSING and not _text(old, "decision")
+
+
 def lambda_handler(event, context):
     records = event.get("Records", [])
     for record in records:
-        if record.get("eventName") != "INSERT":
+        if not is_new_result(record):
             continue
         image = record.get("dynamodb", {}).get("NewImage") or {}
         # One bad record must not fail the batch: the stream would retry it and

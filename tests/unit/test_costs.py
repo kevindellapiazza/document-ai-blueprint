@@ -8,7 +8,7 @@ import pytest
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-PRICING_PATH = REPO_ROOT / "config" / "pricing.yaml"
+PRICING_PATH = REPO_ROOT / "src" / "config" / "pricing.yaml"
 HAIKU_55 = "anthropic.claude-haiku-5-5"
 
 
@@ -45,7 +45,8 @@ def test_lambda_prices_match_the_template_architecture(pricing):
 
 
 def test_every_model_alias_has_a_price(pricing):
-    models = yaml.safe_load((REPO_ROOT / "config" / "models.yaml").read_text(encoding="utf-8"))
+    models_path = REPO_ROOT / "src" / "config" / "models.yaml"
+    models = yaml.safe_load(models_path.read_text(encoding="utf-8"))
     for alias in models["aliases"].values():
         pricing.check_model(alias["model_id"])
 

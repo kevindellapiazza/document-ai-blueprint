@@ -7,7 +7,7 @@ from decimal import Decimal
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from engine import aws, record
+from engine import aws, idempotency, record
 from engine.config import get_settings
 
 logger = logging.getLogger(__name__)
@@ -24,9 +24,15 @@ def to_dynamo_item(item: dict) -> dict:
     }
 
 
-def save_status(item: dict):
-    """Write the result record to the status table. Errors are raised."""
-    aws.status_table().put_item(Item=to_dynamo_item(item))
+def claim(item: dict, now: int) -> bool:
+    """Claim the document before any paid call (see engine.idempotency)."""
+    return idempotency.claim(aws.status_table(), to_dynamo_item(item), now)
+
+
+def save_status(item: dict) -> bool:
+    """Write the result record over the claim. False when a newer version of the
+    file has claimed the document meanwhile. Other errors are raised."""
+    return idempotency.save_final(aws.status_table(), to_dynamo_item(item))
 
 
 def parquet_schema(summary_columns) -> pa.Schema:
@@ -37,12 +43,18 @@ def parquet_schema(summary_columns) -> pa.Schema:
     )
 
 
+def parquet_key(prefix: str, batch_id: str, document_id: str) -> str:
+    """<prefix>batch_id=<batch>/<file name>.parquet: one folder per batch, named
+    so that Glue and Athena read it as the batch_id partition."""
+    name = document_id.split("/", 1)[1]
+    return f"{prefix}{record.PARTITION_COLUMN}={batch_id}/{name}.parquet"
+
+
 def save_parquet_to_s3(item: dict, document_id: str, summary_columns=()):
     """
     Persists the result in Apache Parquet format for analytics with Athena,
-    without the DynamoDB-only columns, under <prefix><document_id>.parquet (the
-    document ID holds the batch, so each batch is one folder). Errors are logged,
-    not raised.
+    without the DynamoDB-only columns and without batch_id (the folder name),
+    under parquet_key(). Errors are logged, not raised.
     """
     settings = get_settings()
     schema = parquet_schema(summary_columns)
@@ -52,7 +64,7 @@ def save_parquet_to_s3(item: dict, document_id: str, summary_columns=()):
         buffer = io.BytesIO()
         pq.write_table(table, buffer)
         buffer.seek(0)
-        output_key = f"{settings.parquet_prefix}{document_id}.parquet"
+        output_key = parquet_key(settings.parquet_prefix, item["batch_id"], document_id)
         aws.s3().upload_fileobj(buffer, settings.parquet_bucket, output_key)
     except Exception as e:
         logger.error(f"Failed to save Parquet: {e}")

@@ -45,6 +45,8 @@ def build_prompt(instructions: str, text: str) -> str:
 
 class TextractClaudeExtractor:
     name = "textract_claude"
+    # The synchronous Textract API reads single-page documents only.
+    max_pages = 1
 
     def __init__(self, gateway: LlmGateway):
         self._gateway = gateway
@@ -61,6 +63,8 @@ class TextractClaudeExtractor:
                 schema=task.schema,
             )
         except Exception as e:
+            if aws.is_transient(e):
+                raise  # retried later through the queue
             raise ExtractionError.from_model_error(e, text=text, textract_pages=pages) from e
         return ExtractionResult(
             extractor=self.name, fields=llm.data, llm=llm, text=text, textract_pages=pages

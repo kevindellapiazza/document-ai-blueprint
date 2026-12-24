@@ -13,7 +13,7 @@ from botocore.exceptions import ClientError
 from conftest import REPO_ROOT
 from engine import llm_gateway as gw
 
-CONFIG_DIR = REPO_ROOT / "config"
+CONFIG_DIR = REPO_ROOT / "src" / "config"
 
 SCHEMA = {
     "type": "object",

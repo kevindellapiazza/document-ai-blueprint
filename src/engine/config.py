@@ -5,15 +5,16 @@ from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
 
-# Repository config/ folder, used when ENGINE_CONFIG_DIR is not set (tests, local runs).
-DEFAULT_CONFIG_DIR = Path(__file__).resolve().parents[2] / "config"
+# src/config/, shipped inside the Lambda package next to the engine. Used when
+# ENGINE_CONFIG_DIR is not set (tests, local runs).
+DEFAULT_CONFIG_DIR = Path(__file__).resolve().parents[1] / "config"
 
 
 @dataclass(frozen=True)
 class Settings:
     # Bedrock is called in the stack's own region (AWS_REGION, set by the Lambda
     # runtime), which is also the region the IAM policy allows. Model IDs are not
-    # settings: they live in config/models.yaml, behind aliases.
+    # settings: they live in src/config/models.yaml, behind aliases.
     bedrock_region: str
     status_table_name: str
     parquet_bucket: str
@@ -27,6 +28,11 @@ class Settings:
     # Days after which uploaded documents are deleted. The stored record (which
     # holds quotes from the document) expires after the same period.
     document_retention_days: int
+    # Limits checked before any paid call (template parameters MaxFileSizeMB,
+    # MaxPages, MaxDocumentsPerBatch).
+    max_file_size_mb: int = 4
+    max_pages: int = 5
+    max_documents_per_batch: int = 50
 
 
 @cache
@@ -40,9 +46,12 @@ def get_settings() -> Settings:
         slack_parameter_name=env.get("SLACK_PARAMETER_NAME", ""),
         pack=env["PACK"],
         document_retention_days=int(env["DOCUMENT_RETENTION_DAYS"]),
+        max_file_size_mb=int(env.get("MAX_FILE_SIZE_MB", "4")),
+        max_pages=int(env.get("MAX_PAGES", "5")),
+        max_documents_per_batch=int(env.get("MAX_DOCUMENTS_PER_BATCH", "50")),
     )
 
 
 def config_dir() -> Path:
-    """Folder with models.yaml and pricing.yaml (ENGINE_CONFIG_DIR, else the repo's config/)."""
+    """Folder with models.yaml and pricing.yaml (ENGINE_CONFIG_DIR, else src/config/)."""
     return Path(os.environ.get("ENGINE_CONFIG_DIR") or DEFAULT_CONFIG_DIR)

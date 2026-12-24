@@ -11,7 +11,7 @@ description: >
 # (Amazon Textract reads the text, then Claude extracts the fields).
 extractor: claude_pdf
 
-# Model alias from config/models.yaml.
+# Model alias from src/config/models.yaml.
 model_alias: haiku
 
 # Optional preprocessing steps run before extraction, by name. None for now: steps

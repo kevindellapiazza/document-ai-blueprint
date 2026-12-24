@@ -3,10 +3,12 @@
 Claude reads the PDF directly, so Textract is never called, the stored record
 has an empty ocr_text and the cost has no Textract part. Everything after
 extraction (checks, DynamoDB, Parquet, Slack) is the same as on the Textract
-path. Every AWS service is faked.
+path. Every AWS service is faked. The handler takes SQS messages (see
+test_worker_queue.py for the queue behaviour).
 """
 
 import base64
+import hashlib
 import io
 import json
 import os
@@ -20,10 +22,12 @@ import pytest
 from conftest import (
     EXPECTED_EXPIRES_AT,
     FIXED_TIMESTAMP,
+    ONE_PAGE_PDF,
     PACKS_DIR,
     REPO_ROOT,
     answer_json,
     evidence_json,
+    sqs_event,
 )
 
 GOLDEN_DIR = Path(__file__).resolve().parents[1] / "golden"
@@ -38,15 +42,11 @@ VALID_IT = {
     "currency": "EUR",
     "country": "IT",
 }
-OK_RESPONSE = {"statusCode": 200, "body": json.dumps("Validation complete")}
+OK_RESPONSE = {"batchItemFailures": []}
 
 
 def s3_event(key="raw/INV-1001.pdf", size=50_000, bucket="test-invoice-bucket"):
-    return {
-        "Records": [
-            {"s3": {"bucket": {"name": bucket}, "object": {"key": key, "size": size}}}
-        ]
-    }
+    return sqs_event({"bucket": {"name": bucket}, "object": {"key": key, "size": size}})
 
 
 # Claude Haiku 5.5, 1,000 input + 100 output tokens: 0.000165 USD; no Textract;
@@ -76,6 +76,10 @@ def usage(model=True):
     }
 
 
+# DynamoDB-only columns, and batch_id, which is the Parquet folder name.
+NOT_IN_PARQUET = ("ocr_text", "evidence", "expires_at", "content_hash", "state", "batch_id")
+
+
 def record(**columns):
     base = {
         "document_id": "single/INV-1001",
@@ -96,6 +100,8 @@ def record(**columns):
         "ocr_text": "",
         "evidence": evidence_json(VALID_IT),
         "expires_at": EXPECTED_EXPIRES_AT,
+        "content_hash": hashlib.sha256(ONE_PAGE_PDF).hexdigest(),
+        "state": "done",
     }
     base.update(columns)
     return base
@@ -110,16 +116,14 @@ def as_dynamo(rec):
 
 
 def stored_item(fakes):
-    assert fakes.table.put_item.call_count == 1
+    """The final record, written after the claim."""
+    assert fakes.table.put_item.call_count == 2
     return fakes.table.put_item.call_args.kwargs["Item"]
 
 
 def document_reads(fakes):
-    """Full-object reads of the uploaded document (not the PDF signature check)."""
-    return [
-        c.kwargs for c in fakes.s3.get_object.call_args_list
-        if "Range" not in c.kwargs
-    ]
+    """Reads of the uploaded document from S3."""
+    return [c.kwargs for c in fakes.s3.get_object.call_args_list]
 
 
 @pytest.fixture
@@ -145,7 +149,7 @@ def test_valid_invoice_passes_with_empty_ocr_text(pipeline):
     row = fakes.parquet_tables[0].to_pylist()[0]
     assert json.loads(row.pop("checks")) == checks
     assert row == {
-        k: v for k, v in record().items() if k not in ("ocr_text", "evidence", "expires_at")
+        k: v for k, v in record().items() if k not in NOT_IN_PARQUET
     }
     fakes.textract.detect_document_text.assert_not_called()
     assert document_reads(fakes) == [{"Bucket": "test-invoice-bucket", "Key": "raw/INV-1001.pdf"}]
@@ -167,6 +171,9 @@ def test_bedrock_request_matches_golden(pipeline):
     document, text = body["messages"][0]["content"]
     assert document["source"]["data"] == base64.b64encode(fakes.pdf_bytes).decode()
     assert text["type"] == "text"
+    # The PDF bytes are checked above; the golden file holds a placeholder, so it
+    # does not depend on how the test PDF is generated.
+    document["source"]["data"] = "<the uploaded PDF, base64>"
     golden_path = GOLDEN_DIR / "bedrock_request_claude_pdf.json"
     if os.environ.get("UPDATE_GOLDEN") == "1":
         golden_path.write_text(json.dumps(body, indent=2) + "\n", encoding="utf-8")
@@ -247,8 +254,8 @@ def test_lambda_time_and_memory_are_in_the_cost(pipeline):
 
 
 def test_model_without_a_price_fails_before_any_aws_call(make_pipeline, monkeypatch, tmp_path):
-    shutil.copy(REPO_ROOT / "config" / "models.yaml", tmp_path / "models.yaml")
-    pricing = (REPO_ROOT / "config" / "pricing.yaml").read_text(encoding="utf-8")
+    shutil.copy(REPO_ROOT / "src" / "config" / "models.yaml", tmp_path / "models.yaml")
+    pricing = (REPO_ROOT / "src" / "config" / "pricing.yaml").read_text(encoding="utf-8")
     (tmp_path / "pricing.yaml").write_text(
         pricing.replace("anthropic.claude-haiku-5-5:", "anthropic.claude-other:"),
         encoding="utf-8",
@@ -264,19 +271,14 @@ def test_model_without_a_price_fails_before_any_aws_call(make_pipeline, monkeypa
     fakes.table.put_item.assert_not_called()
 
 
-def test_document_read_error_is_raised_and_nothing_is_stored(pipeline):
+def test_document_read_error_fails_the_message_and_nothing_is_stored(pipeline):
+    """Changed on purpose: a failed message (SQS retries it) instead of raised."""
     fakes = pipeline.fakes
-    original = fakes.s3.get_object.side_effect
+    fakes.s3.get_object.side_effect = RuntimeError("s3 read failed")
 
-    def get_object(Bucket, Key, Range=None):
-        if Range is None and Key == "raw/INV-1001.pdf":
-            raise RuntimeError("s3 read failed")
-        return original(Bucket=Bucket, Key=Key, Range=Range)
+    response = pipeline.handler(s3_event(), None)
 
-    fakes.s3.get_object.side_effect = get_object
-
-    with pytest.raises(RuntimeError, match="s3 read failed"):
-        pipeline.handler(s3_event(), None)
+    assert response == {"batchItemFailures": [{"itemIdentifier": "m-1"}]}
 
     fakes.bedrock.invoke_model.assert_not_called()
     fakes.table.put_item.assert_not_called()

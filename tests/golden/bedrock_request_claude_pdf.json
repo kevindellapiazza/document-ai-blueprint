@@ -11,7 +11,7 @@
           "source": {
             "type": "base64",
             "media_type": "application/pdf",
-            "data": "JVBERi0xLjcgZmFrZSBpbnZvaWNl"
+            "data": "<the uploaded PDF, base64>"
           }
         },
         {

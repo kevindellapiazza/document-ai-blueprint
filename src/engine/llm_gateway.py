@@ -1,6 +1,6 @@
 """LLM gateway: the only place where the engine calls Claude.
 
-- Model aliases ("haiku", "sonnet", ...) come from config/models.yaml; model IDs live
+- Model aliases ("haiku", "sonnet", ...) come from src/config/models.yaml; model IDs live
   only there.
 - Calls go through Bedrock InvokeModel and an EU inference profile, so processing
   stays in EU regions.
@@ -53,7 +53,7 @@ class InvalidOutputError(LlmError):
 
 
 class ModelConfigError(ValueError):
-    """config/models.yaml is missing an alias or has an invalid value."""
+    """src/config/models.yaml is missing an alias or has an invalid value."""
 
 
 @dataclass(frozen=True)
@@ -86,7 +86,7 @@ class LlmResult:
 
 
 def load_models(path: Path) -> dict[str, ModelConfig]:
-    """Read and check config/models.yaml. Returns the models by alias."""
+    """Read and check src/config/models.yaml. Returns the models by alias."""
     with open(path, encoding="utf-8") as f:
         raw = yaml.safe_load(f)
     if not isinstance(raw, dict):

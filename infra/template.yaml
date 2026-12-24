@@ -2,8 +2,9 @@ AWSTemplateFormatVersion: '2010-09-09'
 Transform: AWS::Serverless-2016-10-31
 Description: >
   VAT Compliance Monitor - serverless invoice checks on AWS.
-  S3 upload -> Claude on Bedrock (PDF or Textract text) -> deterministic checks ->
-  DynamoDB and Parquet; optional Slack and email alerts. Pay-per-use only.
+  S3 upload -> SQS queue (dead-letter queue after 3 receives) -> Claude on Bedrock
+  (PDF or Textract text) -> deterministic checks -> DynamoDB and Parquet; optional
+  Slack and email alerts. Pay-per-use only.
 
 Parameters:
   Env:
@@ -54,12 +55,41 @@ Parameters:
     Description: The S3 prefix for storing analytics-ready Parquet files.
     Default: data/athena_output/
 
-  BedrockModelId:
+  MaxFileSizeMB:
+    Type: Number
+    Description: >
+      Largest uploaded file processed, in MB; larger files are skipped before any paid
+      call. Below the Bedrock request limit (20 MB, the PDF is sent base64, about +33%)
+      and the synchronous Textract limit (10 MB).
+    Default: 4
+    MinValue: 1
+    MaxValue: 10
+
+  MaxPages:
+    Type: Number
+    Description: Most pages per document; longer documents are skipped before any paid call.
+    Default: 5
+    MinValue: 1
+    MaxValue: 100
+
+  MaxDocumentsPerBatch:
+    Type: Number
+    Description: >
+      Most documents processed per batch folder (raw/<batch_id>/), the first ones in key
+      order; the others are skipped before any paid call.
+    Default: 50
+    MinValue: 1
+    MaxValue: 1000
+
+  ProcessingEnabled:
     Type: String
     Description: >
-      Bedrock foundation model ID the extraction Lambda may invoke (IAM only). Must match
-      the model of the "haiku" alias in config/models.yaml, which selects the model.
-    Default: anthropic.claude-haiku-5-5
+      "false" turns the queue trigger off: the Lambda stops polling the queue, so the
+      stack costs nothing while unused. Uploads made meanwhile wait in the queue for
+      4 days, then are deleted (not moved to the dead-letter queue) and must be
+      uploaded again.
+    Default: "true"
+    AllowedValues: ["true", "false"]
 
   BedrockInferenceProfilePrefix:
     Type: String
@@ -68,6 +98,7 @@ Parameters:
     AllowedValues: [eu]
 
 Conditions:
+  IsProcessingEnabled: !Equals [!Ref ProcessingEnabled, "true"]
   HasSlack: !Not [!Equals [!Ref SlackWebhookParameterName, ""]]
   HasEmailAlerts: !And
     - !Not [!Equals [!Ref AlertEmailFrom, ""]]
@@ -76,12 +107,12 @@ Conditions:
 # Bucket names are built from the stack name, account and region so that they are
 # unique and never written in the repository. The stack name must be lowercase.
 # They are written with !Sub (not !Ref) to avoid a circular dependency between the
-# buckets, their S3 event notifications and the Lambda IAM policies.
+# buckets, their S3 event notifications, the queue policy and the Lambda IAM policies.
 
 Globals:
   Function:
     Runtime: python3.12
-    # Must match the Lambda prices in config/pricing.yaml (a test checks it).
+    # Must match the Lambda prices in src/config/pricing.yaml (a test checks it).
     Architectures: [x86_64]
     Tags:
       project: document-ai-blueprint
@@ -89,10 +120,13 @@ Globals:
       pack: !Ref Pack
 
 Resources:
-  # 1a. Invoice bucket: uploaded PDFs land in raw/ and trigger the extraction Lambda.
-  #     Documents are deleted after DocumentRetentionDays; old versions after 7 days.
+  # 1a. Invoice bucket: uploaded PDFs land in raw/ and are announced on the upload
+  #     queue. Documents are deleted after DocumentRetentionDays; old versions after
+  #     7 days.
   InvoiceBucket:
     Type: AWS::S3::Bucket
+    # S3 checks that it may send to the queue when the notification is created.
+    DependsOn: UploadQueuePolicy
     Properties:
       BucketName: !Sub "${AWS::StackName}-invoices-${AWS::AccountId}-${AWS::Region}"
       PublicAccessBlockConfiguration:
@@ -115,10 +149,74 @@ Resources:
               NoncurrentDays: 7
             AbortIncompleteMultipartUpload:
               DaysAfterInitiation: 1
+      NotificationConfiguration:
+        QueueConfigurations:
+          - Event: s3:ObjectCreated:*
+            Queue: !GetAtt UploadQueue.Arn
+            Filter:
+              S3Key: {Rules: [{Name: prefix, Value: raw/}, {Name: suffix, Value: .pdf}]}
       Tags:
         - {Key: project, Value: document-ai-blueprint}
         - {Key: env, Value: !Ref Env}
         - {Key: pack, Value: !Ref Pack}
+
+  # 1c. Upload queue: one message per uploaded PDF. A failed document is received
+  #     again after the visibility timeout; after 3 receives it moves to the
+  #     dead-letter queue (kept 14 days). Encrypted with SQS-managed keys (SSE-SQS,
+  #     free). No idle cost; the Lambda trigger polls it (see ProcessingEnabled).
+  UploadDeadLetterQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub "${AWS::StackName}-uploads-dlq"
+      MessageRetentionPeriod: 1209600  # 14 days, the maximum
+      SqsManagedSseEnabled: true
+      Tags:
+        - {Key: project, Value: document-ai-blueprint}
+        - {Key: env, Value: !Ref Env}
+        - {Key: pack, Value: !Ref Pack}
+
+  UploadQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub "${AWS::StackName}-uploads"
+      # 6 x the extraction Lambda timeout (240 s), as AWS recommends for Lambda triggers.
+      VisibilityTimeout: 1440
+      MessageRetentionPeriod: 345600  # 4 days
+      ReceiveMessageWaitTimeSeconds: 20  # long polling: fewer empty receives
+      SqsManagedSseEnabled: true
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt UploadDeadLetterQueue.Arn
+        maxReceiveCount: 3
+      Tags:
+        - {Key: project, Value: document-ai-blueprint}
+        - {Key: env, Value: !Ref Env}
+        - {Key: pack, Value: !Ref Pack}
+
+  # Only the invoice bucket of this account may send to the queue, over TLS.
+  UploadQueuePolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues: [!Ref UploadQueue]
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: AllowUploadNotificationsFromTheInvoiceBucket
+            Effect: Allow
+            Principal: {Service: s3.amazonaws.com}
+            Action: sqs:SendMessage
+            Resource: !GetAtt UploadQueue.Arn
+            Condition:
+              ArnLike:
+                aws:SourceArn: !Sub "arn:aws:s3:::${AWS::StackName}-invoices-${AWS::AccountId}-${AWS::Region}"
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: "*"
+            Action: sqs:*
+            Resource: !GetAtt UploadQueue.Arn
+            Condition:
+              Bool: {aws:SecureTransport: "false"}
 
   # 1b. Config and analytics bucket: VAT rates CSV and Parquet results.
   ConfigBucket:
@@ -172,7 +270,9 @@ Resources:
         - {Key: env, Value: !Ref Env}
         - {Key: pack, Value: !Ref Pack}
 
-  # 3. Extraction Lambda: Claude on Bedrock (optionally after Textract), checks, storage, Slack.
+  # 3. Extraction Lambda: triggered by the upload queue. Claude on Bedrock (optionally
+  #    after Textract), checks, storage, Slack. src/config/ (models and prices) ships
+  #    in the package.
   ExtractLogGroup:
     Type: AWS::Logs::LogGroup
     Properties:
@@ -184,9 +284,14 @@ Resources:
         - {Key: pack, Value: !Ref Pack}
 
   # Use-case packs (packs/<name>/: pack.yaml, schema, prompt, rules, reference
-  # tables), shipped apart from the engine code. Layers have no idle cost.
+  # tables), shipped apart from the engine code. Layers have no idle cost. Built by
+  # SAM (python3.12), which leaves out __pycache__ and *.pyc; the packs land in
+  # /opt/python.
   PacksLayer:
     Type: AWS::Serverless::LayerVersion
+    Metadata:
+      BuildMethod: python3.12
+      BuildArchitecture: x86_64
     Properties:
       LayerName: !Sub "${AWS::StackName}-packs"
       Description: Use-case packs for the Document AI Blueprint engine.
@@ -216,12 +321,25 @@ Resources:
           PARQUET_PREFIX: !Ref ParquetOutputPrefix
           PACK: !Ref Pack
           DOCUMENT_RETENTION_DAYS: !Ref DocumentRetentionDays
-          # The packs layer is extracted to /opt.
-          PACKS_DIR: /opt
+          MAX_FILE_SIZE_MB: !Ref MaxFileSizeMB
+          MAX_PAGES: !Ref MaxPages
+          MAX_DOCUMENTS_PER_BATCH: !Ref MaxDocumentsPerBatch
+          # The packs layer (built by SAM) is extracted to /opt/python.
+          PACKS_DIR: /opt/python
+          # src/config/ inside the function package (/var/task).
+          ENGINE_CONFIG_DIR: /var/task/config
       Policies:
-        # 1. Read uploaded documents, write results.
-        - S3ReadPolicy:
-            BucketName: !Sub "${AWS::StackName}-invoices-${AWS::AccountId}-${AWS::Region}"
+        # 1. Read uploaded documents and list batch folders (raw/ only), write results.
+        - Statement:
+          - Effect: Allow
+            Action: s3:GetObject
+            Resource: !Sub "arn:aws:s3:::${AWS::StackName}-invoices-${AWS::AccountId}-${AWS::Region}/raw/*"
+          - Effect: Allow
+            Action: s3:ListBucket
+            Resource: !Sub "arn:aws:s3:::${AWS::StackName}-invoices-${AWS::AccountId}-${AWS::Region}"
+            Condition:
+              StringLike:
+                s3:prefix: ["raw/", "raw/*"]
         - DynamoDBWritePolicy: {TableName: !Ref InvoiceStatusTable}
         - Statement:
           - Effect: Allow
@@ -233,19 +351,26 @@ Resources:
             Action: [s3:PutObject]
             Resource:
               - !Sub "arn:aws:s3:::${AWS::StackName}-config-${AWS::AccountId}-${AWS::Region}/${ParquetOutputPrefix}*"
-        # 3. Bedrock: only the configured model, only through the EU inference profile.
-        #    The profile routes to EU regions, so the foundation model is allowed in any
-        #    region but only when called through that profile.
+        # 3. Bedrock: only the models of src/config/models.yaml (a test keeps this list
+        #    and that file in sync), only through their EU inference profiles. A profile
+        #    routes to EU regions, so a foundation model is allowed in any region but
+        #    only when called through one of these profiles.
         - Statement:
           - Effect: Allow
             Action: bedrock:InvokeModel
-            Resource: !Sub "arn:aws:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/${BedrockInferenceProfilePrefix}.${BedrockModelId}"
+            Resource:
+              - !Sub "arn:aws:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/${BedrockInferenceProfilePrefix}.anthropic.claude-haiku-5-5"
+              - !Sub "arn:aws:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/${BedrockInferenceProfilePrefix}.anthropic.claude-sonnet-5-5"
+              - !Sub "arn:aws:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/${BedrockInferenceProfilePrefix}.anthropic.claude-haiku-4-5-20251001-v1:0"
           - Effect: Allow
             Action: bedrock:InvokeModel
-            Resource: !Sub "arn:aws:bedrock:*::foundation-model/${BedrockModelId}"
+            Resource:
+              - "arn:aws:bedrock:*::foundation-model/anthropic.claude-haiku-5-5"
+              - "arn:aws:bedrock:*::foundation-model/anthropic.claude-sonnet-5-5"
+              - "arn:aws:bedrock:*::foundation-model/anthropic.claude-haiku-4-5-20251001-v1:0"
             Condition:
-              StringEquals:
-                bedrock:InferenceProfileArn: !Sub "arn:aws:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/${BedrockInferenceProfilePrefix}.${BedrockModelId}"
+              StringLike:
+                bedrock:InferenceProfileArn: !Sub "arn:aws:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/${BedrockInferenceProfilePrefix}.anthropic.claude-*"
         # 4. Marketplace: needed only for the first call to a Marketplace model in a new account.
         - Statement:
           - Effect: Allow
@@ -263,17 +388,25 @@ Resources:
               Resource: !Sub "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter${SlackWebhookParameterName}"
           - !Ref AWS::NoValue
       Events:
-        InvoiceUploadTrigger:
-          Type: S3
+        # One document per invocation; the handler reports failed messages
+        # (partial batch response), so a larger batch would retry only those. At most
+        # 3 invocations at a time (the lowest MaximumConcurrency is 2), which keeps
+        # Bedrock and Lambda well under the default quotas of a new account.
+        UploadQueueTrigger:
+          Type: SQS
           Properties:
-            Bucket: !Ref InvoiceBucket
-            Events: s3:ObjectCreated:*
-            Filter:
-              S3Key: {Rules: [{Name: prefix, Value: raw/}, {Name: suffix, Value: .pdf}]}
+            Queue: !GetAtt UploadQueue.Arn
+            BatchSize: 1
+            Enabled: !If [IsProcessingEnabled, true, false]
+            FunctionResponseTypes: [ReportBatchItemFailures]
+            ScalingConfig:
+              MaximumConcurrency: 3
 
   # 4. Alert Lambda (SES): created only when both alert addresses are set.
-  #    Triggered by new records whose decision is review or rejected (approved
-  #    documents are reported on Slack only).
+  #    Triggered when the worker stores a result whose decision is review or
+  #    rejected: its claim ("processing") replaced by the result. Not on later
+  #    changes (a person's review) nor on expired records (TTL). Approved documents
+  #    are reported on Slack only.
   AlertLogGroup:
     Type: AWS::Logs::LogGroup
     Condition: HasEmailAlerts
@@ -317,6 +450,8 @@ Resources:
             BatchSize: 1
             FilterCriteria:
               Filters:
+                - Pattern: '{ "eventName": ["MODIFY"], "dynamodb": { "OldImage": { "state": { "S": ["processing"] } }, "NewImage": { "decision": { "S": ["review", "rejected"] } } } }'
+                # A record written without a claim.
                 - Pattern: '{ "eventName": ["INSERT"], "dynamodb": { "NewImage": { "decision": { "S": ["review", "rejected"] } } } }'
 
   # 5. Analytics: Glue database and an on-demand crawler (no schedule) for Athena.
@@ -367,6 +502,9 @@ Resources:
       SchemaChangePolicy:
         UpdateBehavior: "UPDATE_IN_DATABASE"
         DeleteBehavior: "LOG"
+      # Parquet files sit in one folder per batch (batch_id=<batch>/): one table with
+      # a batch_id partition, not one table per folder.
+      Configuration: '{"Version":1.0,"Grouping":{"TableGroupingPolicy":"CombineCompatibleSchemas"},"CrawlerOutput":{"Partitions":{"AddOrUpdateBehavior":"InheritFromTable"}}}'
       Tags:
         project: document-ai-blueprint
         env: !Ref Env

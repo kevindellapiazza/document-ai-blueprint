@@ -21,7 +21,7 @@ VCM shows how this work can be automated on AWS, while a person still handles th
 
 ## What it does
 
-- **Checks every uploaded PDF invoice (up to 2 MB) automatically:** VAT ID format, VAT rate and totals.
+- **Checks every uploaded PDF invoice (up to 4 MB and 5 pages) automatically:** VAT ID format, VAT rate and totals.
 - **Flags failures with the reason** (for example "Invalid VAT rate 0.25 for country IT") and emails them to a person for review.
 - **Pay-per-use:** only serverless, on-demand services; nothing runs when no invoice is uploaded.
 - **Supports six countries:** Italy, Germany, France, Spain, Belgium and Switzerland.
@@ -62,7 +62,7 @@ The data is organized in three layers, following the Medallion Architecture appr
 ## How it works
 
 1.  **Upload:**
-    A PDF uploaded to the `raw/` prefix of the invoice bucket triggers the extraction Lambda. Since v4, files of one batch go into a folder `raw/<batch_id>/`; a file put straight into `raw/` belongs to the batch `single`.
+    A PDF uploaded to the `raw/` prefix of the invoice bucket triggers the extraction Lambda. Since v4, files of one batch go into a folder `raw/<batch_id>/`; a file put straight into `raw/` belongs to the batch `single`. In v4 each upload is a message on an **Amazon SQS** queue: the Lambda takes one document at a time, at most 3 in parallel, and a document that fails 3 times moves to a dead-letter queue, without holding back the others. Before any paid call the Lambda checks the file size, the page count and the number of documents in the batch, and claims the document in DynamoDB, so the same file in the same batch is processed once even if the upload is reported twice.
 
 2.  **Extraction and validation:**
     The **extraction Lambda** runs three steps:
@@ -76,7 +76,7 @@ The data is organized in three layers, following the Medallion Architecture appr
     * A short status message is sent to **Slack**, if Slack is configured.
 
 4.  **Alerting (optional):**
-    When alert addresses are configured, every new document that is not approved triggers the **alert Lambda** through a DynamoDB stream. It emails the finance team with **Amazon SES**: "To check" with the reasons, or "Rejected" with the failed checks. Approved documents are reported on Slack only.
+    When alert addresses are configured, every new document that is not approved triggers the **alert Lambda** through a DynamoDB stream, once, when its result is stored (not when a person changes the decision later, and not when the record expires). It emails the finance team with **Amazon SES**: "To check" with the reasons, or "Rejected" with the failed checks. Approved documents are reported on Slack only.
 
 5.  **Analytics:**
     An **AWS Glue crawler**, run on demand, catalogs the Parquet files so they can be queried with SQL in **Amazon Athena**.
@@ -128,7 +128,7 @@ The model's output is never trusted on its own. After extraction, Python code ap
 2.  **Allowed VAT rate:** the rate must be in the table of allowed rates for that country ([`packs/vat_invoice_eu/reference/allowed-vat-rates.csv`](packs/vat_invoice_eu/reference/allowed-vat-rates.csv)).
 3.  **Math checks** (0.05 tolerance for rounding): net × rate = VAT, net + VAT = total, total − VAT = net.
 
-If any check fails, or if the model's answer cannot be read, the status becomes `FAIL` and the invoice goes to a person by email. In v4 the status comes from a decision: `approved` only when every field has a value and evidence and every check passed; `rejected` when a check fails on values the model has shown in the document; `review` in every other case. Only `approved` gives `PASS`. Files over 2 MB or that are not PDFs are skipped and only logged. The system flags problems; it does not replace human review.
+If any check fails, or if the model's answer cannot be read, the status becomes `FAIL` and the invoice goes to a person by email. In v4 the status comes from a decision: `approved` only when every field has a value and evidence and every check passed; `rejected` when a check fails on values the model has shown in the document; `review` in every other case. Only `approved` gives `PASS`. Files that are not PDFs, are encrypted, are larger than 4 MB, have more than 5 pages, or come after the first 50 documents of a batch are skipped before any paid call and only logged (all limits are template parameters). Files put straight into `raw/` count as one batch until they are deleted after 30 days. The system flags problems; it does not replace human review.
 
 ---
 
@@ -137,6 +137,8 @@ If any check fails, or if the model's answer cannot be read, the status becomes 
 1.  The `textract-lambda` saves every result to S3 in **Parquet**, a columnar format.
 2.  An **AWS Glue crawler** scans these files and updates the AWS Glue Data Catalog.
 3.  The data can then be queried with SQL in **Amazon Athena**, without a database server.
+
+In v4 the Parquet files of each batch sit in their own folder, `batch_id=<batch>/`, so Athena shows one table with a `batch_id` column and can read a single batch without scanning the others.
 
 The query below reads the results of a batch test from the data lake.
 
@@ -155,7 +157,21 @@ The query below reads the results of a batch test from the data lake.
 
 ## Cost
 
-Cost per invoice has not been measured yet. The main pay-per-use costs are Textract (per page), Bedrock (per token) and Lambda (per millisecond); S3, DynamoDB and Athena add very little at this volume. A few small costs remain when idle: DynamoDB point-in-time recovery and S3 storage of results and of documents not yet deleted. Each Glue crawler run is billed. The Slack webhook is kept in SSM Parameter Store, whose standard parameters are free, instead of Secrets Manager (about 0.40 USD per secret per month). v4 measures the cost of every document on a test set and reports it next to the accuracy.
+Cost per invoice has not been measured yet. The main pay-per-use costs are Textract (per page), Bedrock (per token) and Lambda (per millisecond); S3, DynamoDB and Athena add very little at this volume. The Slack webhook is kept in SSM Parameter Store, whose standard parameters are free, instead of Secrets Manager (about 0.40 USD per secret per month). v4 measures the cost of every document on a test set and reports it next to the accuracy.
+
+**Cost while idle (estimate for the v4 stack, to be measured after the first deploy):**
+
+| Resource | Idle cost per month |
+|---|---|
+| Lambda functions and the packs layer | 0 (billed per request and millisecond) |
+| SQS queue and dead-letter queue (SSE-SQS encryption, free) | about 0.26 USD at most: the Lambda trigger keeps polling the queue (about 650,000 empty requests a month), inside the SQS free tier of 1 million requests where the account has it; 0 with the trigger turned off (`ProcessingEnabled=false`) |
+| DynamoDB table (on demand, point-in-time recovery, stream) | under 0.01 USD (a few KB of records) |
+| S3 buckets (documents deleted after 30 days, Parquet results) | under 0.01 USD |
+| CloudWatch logs (14 days) | under 0.01 USD |
+| Glue database and crawler (no schedule) | 0; each manual crawler run about 0.10–0.20 USD (10-minute minimum) |
+| IAM roles, queue policy, S3 notification | 0 |
+
+Total: under 0.30 USD a month while idle. No NAT gateway, VPC endpoint, customer-managed KMS key, database server or provisioned capacity.
 
 ---
 
@@ -221,7 +237,7 @@ The infrastructure is defined in `infra/template.yaml` and deployed as one stack
 ## Skills demonstrated
 
 -   **Infrastructure as Code:** a complete multi-resource application in one reusable AWS SAM template.
--   **Event-driven serverless architecture:** S3 event triggers, Lambda functions and DynamoDB streams.
+-   **Event-driven serverless architecture:** S3 notifications on an SQS queue with a dead-letter queue, Lambda functions and DynamoDB streams.
 -   **AI integration:** Amazon Textract and Amazon Bedrock to extract structured data from PDFs, with deterministic checks on the output.
 -   **Data engineering:** results stored as Parquet and cataloged with AWS Glue for SQL queries in Amazon Athena.
 -   **CI:** a GitHub Actions workflow that runs linting and tests on every push.
@@ -259,7 +275,7 @@ Cost and security clean-up, before the v4 work starts:
 
 First v4 engine parts (tested with faked AWS services; not yet deployed or measured on real invoices):
 
--   **One gateway for every model call:** model names live only in `config/models.yaml`, behind aliases (`haiku`, `sonnet`). Calls use structured outputs, so a complete answer is JSON in the requested shape (a cut-off or refused answer is reported as an error), and every call reports its token usage.
+-   **One gateway for every model call:** model names live only in `src/config/models.yaml`, behind aliases (`haiku`, `sonnet`). Calls use structured outputs, so a complete answer is JSON in the requested shape (a cut-off or refused answer is reported as an error), and every call reports its token usage.
 -   **Two interchangeable extractors with the same output:** `claude_pdf` (default), where Claude reads the PDF directly, and `textract_claude`, where Amazon Textract reads the text first. The pack selects one. With `claude_pdf` there is no OCR text, so the `ocr_text` field of the stored record is empty.
 -   **Default model Claude Haiku 5.5** (EU inference profile); Claude Haiku 4.5 stays available as an alias for comparison.
 -   **Extraction Lambda timeout raised to 240 seconds,** to cover the model call retries.
@@ -268,8 +284,13 @@ First v4 engine parts (tested with faked AWS services; not yet deployed or measu
 -   **Evidence for every field:** the model returns, next to each value, the page and a short quote from the document, so a person can check a value without searching the PDF. The engine adds this request around the pack schema; pack authors do not write it. The stored record keeps the page and quote; the values are stored once, with the other fields.
 -   **Automatic decision:** every document is `approved`, `review` or `rejected`, with criteria set in the pack (fields that need a value and evidence, checks that may reject). When in doubt, the document goes to review, never to approved. Changed on purpose: an invoice with a missing field, which v3 could pass when the math check was skipped, now goes to review; an unsupported country is out of scope (review) instead of a failed check.
 -   **Record format version 2:** the DynamoDB record adds the decision, the check results, the evidence, the pack name, a version number and an expiry time; `status` (`PASS` only when approved) and `reason` stay for the alerts and the current console. The Parquet files add the decision and the check results and no longer contain the document text (after the next crawler run, `ocr_text` reads as empty for new files). Details in "Data handling".
--   **Cost of every document:** each record stores its cost in EUR and what it used: model tokens, Textract pages and Lambda time and memory. Prices come from `config/pricing.yaml`, with the date and source of each price (AWS Price List for Bedrock, Textract and Lambda in Frankfurt) and a fixed USD to EUR rate (ECB reference rate), so the same usage always gives the same cost. Lambda time is counted from the start of the handler to the decision (start-up and the storage calls are not included). List prices, free tiers not subtracted; S3, DynamoDB, SQS and CloudWatch are left out because each is well under 1% of the cost of a document. When the model answers but the answer is unusable, its tokens are still counted.
+-   **Cost of every document:** each record stores its cost in EUR and what it used: model tokens, Textract pages and Lambda time and memory. Prices come from `src/config/pricing.yaml`, with the date and source of each price (AWS Price List for Bedrock, Textract and Lambda in Frankfurt) and a fixed USD to EUR rate (ECB reference rate), so the same usage always gives the same cost. Lambda time is counted from the start of the handler to the decision (start-up and the storage calls are not included). List prices, free tiers not subtracted; S3, DynamoDB, SQS and CloudWatch are left out because each is well under 1% of the cost of a document. When the model answers but the answer is unusable, its tokens are still counted.
 -   **Record format version 3, the same for every pack:** the extracted fields are stored together as JSON (`fields`), plus a few columns the pack chooses for charts (`country`, `total_amount`, `currency` for VAT invoices). The record key is `document_id` = `<batch_id>/<file name>`, so the same file uploaded in a new batch is processed again as a new document; `batch_id` and the S3 key of the file are stored too. Missing values are left empty instead of `N/A` or 0. Object keys with spaces or special characters are now decoded correctly, and a file outside `raw/` or `raw/<batch_id>/` is skipped with a warning in the log.
+-   **Queue between upload and extraction:** S3 announces each upload on an SQS queue (encrypted with SQS-managed keys). The extraction Lambda takes one document per invocation, at most 3 in parallel, and reports failed messages one by one, so a failed document is retried alone; after 3 attempts it moves to a dead-letter queue kept 14 days. The queue hides a message for 24 minutes while it is processed (6 times the Lambda timeout). Throttling, service errors and timeouts from Bedrock or Textract are now retried through the queue instead of storing a failed extraction. The queue trigger can be turned off when the stack is not in use.
+-   **Each document processed once per batch:** before any paid call the Lambda writes a claim to DynamoDB (state `processing`, with the SHA-256 of the file and the expiry time) with a conditional write. A second delivery of the same file in the same batch is skipped; a replaced file (different hash) runs again; a claim left by a stopped Lambda can be taken over after 5 minutes. The result replaces the claim only if the file has not been replaced meanwhile.
+-   **Limits before any paid call:** files up to 4 MB (was 2 MB; Bedrock accepts requests up to 20 MB and the PDF grows by a third in base64), up to 5 pages (1 page with `textract_claude`, whose synchronous API reads one page), the first 50 documents of a batch; encrypted or unreadable PDFs are skipped. The page count uses the `pypdf` library. The file is read from S3 once.
+-   **Least-privilege permissions:** the Lambda may call only the models listed in `src/config/models.yaml`, through their EU inference profiles (a test keeps the template and that file in sync), read only `raw/` and list only batch folders. Models and prices (`src/config/`) ship inside the Lambda package; the packs layer is built without Python cache files.
+-   **Parquet folders per batch:** `batch_id=<batch>/<file>.parquet`; `batch_id` is read from the folder name (Athena partition) and is no longer a column inside the file. The Glue crawler groups compatible files into one table.
 -   **Notifications per decision:** Slack gets one message per document, different for approved (with its cost), to check and rejected. The alert email is sent only for documents to check (with the reasons) or rejected (with the failed checks). Before, it was sent for every document that did not pass and said "validation failed" in both cases.
 -   **Schema limits checked at load:** a pack whose schema has more values with alternative types or optional fields than structured outputs accept in one request (16 and 24) is rejected with the list of fields. Guide for pack authors: [`packs/README.md`](packs/README.md).
 

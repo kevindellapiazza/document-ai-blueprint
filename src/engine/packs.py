@@ -14,7 +14,7 @@ A pack folder holds everything that is specific to one use case:
       reference/*.csv  reference tables
 
 Packs are found under PACKS_DIR: the repository's packs/ folder locally and in
-tests, the packs Lambda layer (/opt) in AWS. Every problem is reported when the
+tests, the packs Lambda layer (/opt/python) in AWS. Every problem is reported when the
 pack loads, with the pack name and the file, so a broken pack never reaches a
 document.
 """

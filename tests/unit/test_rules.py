@@ -1,8 +1,7 @@
 """Characterization tests for the deterministic helpers: VAT ID format and
-allowed rates table (now in the vat_invoice_eu pack's rules.py), and the PDF
-header check."""
+allowed rates table (now in the vat_invoice_eu pack's rules.py). The PDF checks
+are in test_ingestion.py."""
 
-import io
 
 import pytest
 
@@ -70,22 +69,3 @@ def test_allowed_rates_table(pipeline):
 def test_allowed_rates_country_is_upper_cased(pipeline):
     rows = [{"country": "it", "rate": "0.22"}]
     assert pipeline.rules.allowed_rates(rows) == {"IT": [0.22]}
-
-
-def test_pdf_header_check(pipeline):
-    fakes = pipeline.fakes
-    assert pipeline.is_valid_pdf("b", "k.pdf") is True
-    fakes.pdf_header = b"PK\x03\x04"
-    assert pipeline.is_valid_pdf("b", "k.pdf") is False
-
-
-def test_pdf_header_check_returns_false_on_s3_error(pipeline):
-    pipeline.fakes.s3.get_object.side_effect = RuntimeError("access denied")
-    assert pipeline.is_valid_pdf("b", "k.pdf") is False
-
-
-def test_pdf_header_check_reads_only_the_first_bytes(pipeline):
-    fakes = pipeline.fakes
-    fakes.s3.get_object.side_effect = lambda **kw: {"Body": io.BytesIO(b"%PDF-1.7")}
-    pipeline.is_valid_pdf("b", "k.pdf")
-    fakes.s3.get_object.assert_called_once_with(Bucket="b", Key="k.pdf", Range="bytes=0-4")

@@ -1,17 +1,20 @@
 """
 Document AI Blueprint - extraction worker (Lambda entry point).
 
-Runs the pipeline for one uploaded document, driven by the configured pack
-(PACK, loaded from PACKS_DIR):
-1. Input checks: object key (raw/<batch_id>/<file>.pdf or raw/<file>.pdf), size
-   limit and PDF signature.
+Triggered by SQS (one S3 upload notification per message). Runs the pipeline
+for each uploaded document, driven by the configured pack (PACK, loaded from
+PACKS_DIR):
+1. Input checks, before any paid call: object key (raw/<batch_id>/<file>.pdf or
+   raw/<file>.pdf), file size, place among the first documents of the batch,
+   PDF signature and page count. Then a claim in the status table, so the same
+   file in the same batch runs once (see engine.idempotency).
 2. Extraction: the pack's extractor returns the fields through the LLM gateway;
    the answer is validated against the pack's schema.json and carries evidence
    (page and short quote) for every field.
 3. Checks: the pack's named rules, in the order of pack.yaml, one result each.
 4. Decision: approved, review or rejected, with the pack's criteria.
 5. Cost: model tokens, Textract pages and Lambda time, priced with
-   config/pricing.yaml.
+   src/config/pricing.yaml.
 6. Storage: DynamoDB (with an expiry time, see DOCUMENT_RETENTION_DAYS),
    Parquet on S3 without text from the document, optional Slack message.
 
@@ -29,13 +32,12 @@ import urllib.parse
 from dataclasses import asdict, dataclass
 from functools import cache
 
-from engine import notify, record, store
+from engine import idempotency, ingestion, notify, record, store
 from engine.config import config_dir, get_settings
 from engine.costs import document_cost, load_pricing
 from engine.decision import APPROVED, decide
 from engine.extract.base import ExtractionError, SourceDocument, preprocess
 from engine.extract.registry import get_extractor
-from engine.ingestion import MAX_FILE_SIZE_BYTES, is_valid_pdf
 from engine.llm_gateway import LlmGateway, Usage
 from engine.packs import load_pack
 from engine.schema_model import FieldValidationError
@@ -96,43 +98,96 @@ def document_location(key):
 
 
 def lambda_handler(event, context):
-    started = time.monotonic()
+    """SQS event: each message carries one S3 notification. Returns the IDs of
+    the messages that failed (partial batch response), so SQS delivers only those
+    again; after 3 receives a message moves to the dead-letter queue."""
     # Fail fast on a missing setting, a broken pack, a bad model config or a
     # missing price, before any AWS call or write.
     get_settings()
-    pack, extractor, pricing = _pipeline()
+    _pipeline()
+    failures = []
+    for message in event.get("Records", []):
+        try:
+            _process_message(message, context)
+        except Exception:
+            logger.exception(f"Message {message.get('messageId')} failed; SQS will retry it")
+            failures.append({"itemIdentifier": message["messageId"]})
+    return {"batchItemFailures": failures}
 
-    s3_record = event['Records'][0]['s3']
+
+def _process_message(message, context):
+    body = json.loads(message["body"])
+    if body.get("Event") == "s3:TestEvent":
+        logger.info("Skipped the S3 test event sent when the notification was set up")
+        return
+    for s3_record in body.get("Records", []):
+        process_object(s3_record["s3"], context)
+
+
+def process_object(s3_record, context):
+    """Run the pipeline for one uploaded object. Raises on errors worth a retry."""
+    started = time.monotonic()
+    pack, extractor, pricing = _pipeline()
     bucket = s3_record['bucket']['name']
     # Keys arrive URL-encoded in S3 events (a space is "+").
     key = urllib.parse.unquote_plus(s3_record['object']['key'])
-    location = document_location(key)
-    if location is None:
-        logger.warning(
-            f"Skipped s3://{bucket}/{key}: expected raw/<file>.pdf or "
-            "raw/<batch_id>/<file>.pdf (batch ID: letters, digits, - and _, max 64)"
-        )
-        return {'statusCode': 400, 'body': 'Invalid object key'}
-    batch_id, doc_id = location
+    checked = _checked_document(bucket, key, s3_record['object']['size'], extractor)
+    if checked is None:
+        return
+    batch_id, doc_id, data = checked
 
-    # === SECURITY CHECK: Demo Mode Limit ===
-    # If file > 2MB, block it to prevent cost abuse
-    if s3_record['object']['size'] > MAX_FILE_SIZE_BYTES:
-        logger.warning(f"Skipped s3://{bucket}/{key}: file too large (>2MB)")
-        return {'statusCode': 400, 'body': 'File too large'}
-
-    # If file is not a PDF, stop processing
-    if not is_valid_pdf(bucket, key):
-        logger.warning(f"Skipped s3://{bucket}/{key}: not a valid PDF")
-        return {'statusCode': 400, 'body': 'Invalid file type'}
+    content_hash = idempotency.content_hash(data)
+    expires_at = int(time.time()) + get_settings().document_retention_days * 86400
+    claim_item = {"document_id": doc_id, "batch_id": batch_id, "source_key": key,
+                  "content_hash": content_hash, "expires_at": expires_at}
+    if not store.claim(claim_item, int(time.time())):
+        logger.info(f"Skipped {doc_id}: this file is already processed or in progress")
+        return
 
     logger.info(f"Processing {doc_id} from s3://{bucket}/{key}")
+    doc = SourceDocument(bucket=bucket, key=key, original=data)
+    item, outcome, cost = _run_pipeline(pack, extractor, pricing, doc, context, started)
+    item.update(claim_item)
+    _store_and_notify(item, outcome, cost, pack)
 
-    # 1-2. Extraction. Errors while reading the document (S3, OCR) are raised;
-    # a failed model step or an answer that does not match the pack schema is
-    # a failed extraction (fields None), which goes to review.
-    doc = preprocess(SourceDocument(bucket=bucket, key=key), pack.preprocessing)
-    ex = _extract(pack, extractor, doc)
+
+def _checked_document(bucket, key, size, extractor):
+    """(batch_id, document_id, file bytes) when the object passes every check
+    done before a paid call, else None (skipped with a warning)."""
+    settings = get_settings()
+    location = document_location(key)
+    if location is None:
+        return _skip(bucket, key, "expected raw/<file>.pdf or raw/<batch_id>/<file>.pdf "
+                     "(batch ID: letters, digits, - and _, max 64)")
+    batch_id, doc_id = location
+    if size > settings.max_file_size_mb * 1024 * 1024:
+        return _skip(bucket, key, f"file larger than {settings.max_file_size_mb} MB")
+    folder = key.rsplit("/", 1)[0] + "/"
+    if not ingestion.within_batch_limit(bucket, folder, key,
+                                        settings.max_documents_per_batch):
+        return _skip(bucket, key, "not among the first "
+                     f"{settings.max_documents_per_batch} documents of its batch")
+    data = ingestion.read_document(bucket, key)
+    pages = ingestion.pdf_pages(data)
+    if pages is None:
+        return _skip(bucket, key, "not a valid PDF (or encrypted)")
+    max_pages = min(settings.max_pages, extractor.max_pages or settings.max_pages)
+    if pages > max_pages:
+        return _skip(bucket, key, f"{pages} pages, more than {max_pages}")
+    return batch_id, doc_id, data
+
+
+def _skip(bucket, key, reason):
+    logger.warning(f"Skipped s3://{bucket}/{key}: {reason}")
+    return None
+
+
+def _run_pipeline(pack, extractor, pricing, doc, context, started):
+    """Extraction, checks, decision and cost. Returns (record, decision, cost)."""
+    # 1-2. Extraction. Errors while reading the document (S3, OCR) and transient
+    # AWS errors are raised; a failed model step or an answer that does not match
+    # the pack schema is a failed extraction (fields None), which goes to review.
+    ex = _extract(pack, extractor, preprocess(doc, pack.preprocessing))
 
     # 3. Checks: the pack's rules, in order. Rule names and outcomes only in the
     # logs: no document values.
@@ -154,11 +209,7 @@ def lambda_handler(event, context):
     )
     logger.info(f"Cost: {cost.cost_eur} EUR")
 
-    # 5. Store results
-    result_item = {
-        "document_id": doc_id,
-        "batch_id": batch_id,
-        "source_key": key,
+    item = {
         "pack": pack.name,
         "record_version": record.RECORD_VERSION,
         "decision": outcome.outcome,
@@ -171,26 +222,25 @@ def lambda_handler(event, context):
         "timestamp": datetime.datetime.utcnow().isoformat(),
         "ocr_text": ex.text[:3000],  # Truncate for DynamoDB limits
         "evidence": json.dumps(_page_and_quote(ex.evidence), ensure_ascii=False),
-        "expires_at": int(time.time()) + get_settings().document_retention_days * 86400,
     }
+    return item, outcome, cost
 
+
+def _store_and_notify(item, outcome, cost, pack):
+    """DynamoDB (over the claim), Parquet and Slack. Errors are raised."""
+    doc_id, batch_id = item["document_id"], item["batch_id"]
     try:
-        # Save to DynamoDB
-        store.save_status(result_item)
-
-        # Save to S3 (Parquet)
-        store.save_parquet_to_s3(result_item, doc_id, pack.summary_columns)
-
-        # Notify Slack
+        if not store.save_status(item):
+            logger.warning(f"Result for {doc_id} dropped: a newer version of the file "
+                           "has claimed the document")
+            return
+        store.save_parquet_to_s3(item, doc_id, pack.summary_columns)
         notify.send_slack_notification(notify.decision_message(
             doc_id, batch_id, outcome.outcome, outcome.reasons, cost.cost_eur
         ))
-
     except Exception as e:
         logger.error(f"Storage failed: {e}")
         raise
-
-    return {'statusCode': 200, 'body': json.dumps('Validation complete')}
 
 
 def _memory_mb(context) -> int:

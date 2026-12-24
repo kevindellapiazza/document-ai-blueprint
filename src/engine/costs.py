@@ -1,4 +1,4 @@
-"""Cost per document, from the usage of each paid service and config/pricing.yaml.
+"""Cost per document, from the usage of each paid service and src/config/pricing.yaml.
 
 Counted: the Claude call on Bedrock (tokens), Textract (pages) and the Lambda run
 (GB-seconds and the request). Not counted: S3, DynamoDB, SQS and CloudWatch, each
@@ -20,7 +20,7 @@ MODEL_PRICE_KEYS = ("input", "output", "cache_read", "cache_write_5m")
 
 
 class PricingError(ValueError):
-    """config/pricing.yaml is missing a price or has an invalid value."""
+    """src/config/pricing.yaml is missing a price or has an invalid value."""
 
 
 @dataclass(frozen=True)
@@ -57,7 +57,7 @@ class DocumentCost:
 
 
 def load_pricing(path: Path) -> Pricing:
-    """Read and check config/pricing.yaml."""
+    """Read and check src/config/pricing.yaml."""
     with open(path, encoding="utf-8") as f:
         raw = yaml.safe_load(f)
     if not isinstance(raw, dict):

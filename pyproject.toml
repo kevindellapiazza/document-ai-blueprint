@@ -9,6 +9,7 @@ dev = [
     "pyarrow==27.0.0",
     "PyYAML==6.0.5",
     "pydantic==2.14.4",
+    "pypdf==7.4.2",
 ]
 
 [tool.ruff]
