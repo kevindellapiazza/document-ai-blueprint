@@ -12,7 +12,8 @@ PACKS_DIR):
    the answer is validated against the pack's schema.json and carries evidence
    (page and short quote) for every field.
 3. Checks: the pack's named rules, in the order of pack.yaml, one result each.
-4. Decision: approved, review or rejected, with the pack's criteria.
+4. Decision: approved, review or rejected, with the pack's criteria, and one
+   reason code from a fixed list (see engine.decision).
 5. Cost: model tokens, Textract pages and Lambda time, priced with
    src/config/pricing.yaml.
 6. Storage: DynamoDB (with an expiry time, see DOCUMENT_RETENTION_DAYS),
@@ -195,7 +196,8 @@ def _run_pipeline(pack, extractor, pricing, doc, context, started):
     if results:
         logger.info("Checks: " + ", ".join(f"{r.rule}={r.outcome}" for r in results))
     outcome = decide(pack.decision_policy, ex.fields, ex.evidence, results)
-    logger.info(f"Decision: {outcome.outcome}. Reasons: {list(outcome.reasons)}")
+    logger.info(f"Decision: {outcome.outcome} ({outcome.reason_code or 'no reason'}). "
+                f"Reasons: {list(outcome.reasons)}")
 
     # 4. Cost of this document: handler time up to here (start-up and storage
     # calls excluded).
@@ -214,6 +216,7 @@ def _run_pipeline(pack, extractor, pricing, doc, context, started):
         "record_version": record.RECORD_VERSION,
         "decision": outcome.outcome,
         **_decision_columns(outcome),
+        "reason_code": outcome.reason_code,
         **_summary_columns(pack, ex.fields),
         "fields": json.dumps(ex.fields, ensure_ascii=False) if ex.fields is not None else None,
         "checks": json.dumps([asdict(r) for r in results], ensure_ascii=False),

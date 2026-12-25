@@ -62,7 +62,9 @@ def test_allowed_rates_table(pipeline):
         "BE": [0.21, 0.12, 0.06],
         "FR": [0.2, 0.1, 0.055, 0.021],
         "ES": [0.21, 0.1, 0.04],
-        "CH": [0.081, 0.025],
+        # Changed on purpose: Swiss rates since 2024 (ESTV), 2.5% replaced by
+        # 2.6% and the 3.8% accommodation rate added.
+        "CH": [0.081, 0.026, 0.038],
     }
 
 

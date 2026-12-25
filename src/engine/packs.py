@@ -64,6 +64,15 @@ class Skip:
 
 
 @dataclass(frozen=True)
+class OutOfScope:
+    """Returned by a rule when the document is outside what the pack can judge
+    (for example a region without reference data). The document goes to review,
+    never to rejected."""
+
+    reason: str
+
+
+@dataclass(frozen=True)
 class RuleContext:
     """What a rule can see besides the fields it declared."""
 
@@ -73,13 +82,16 @@ class RuleContext:
     def skip(self, reason: str) -> Skip:
         return Skip(reason)
 
+    def out_of_scope(self, reason: str) -> OutOfScope:
+        return OutOfScope(reason)
+
 
 @dataclass(frozen=True)
 class Rule:
     """One check from rules.py, with the fields and reference tables it declares."""
 
     name: str
-    check: Callable[[dict, RuleContext], "list[str] | Skip"]
+    check: Callable[[dict, RuleContext], "list[str] | Skip | OutOfScope"]
     fields: tuple[str, ...]
     reference: tuple[str, ...] = ()
 
@@ -89,13 +101,15 @@ class RuleResult:
     """The outcome of one rule, with its reasons and the data it used."""
 
     rule: str
-    outcome: str  # "passed", "failed" or "skipped"
-    reasons: tuple[str, ...]  # failed: what is wrong; skipped: why; passed: empty
+    outcome: str  # "passed", "failed", "skipped" or "out_of_scope"
+    # failed: what is wrong; skipped and out_of_scope: why; passed: empty
+    reasons: tuple[str, ...]
     inputs: dict  # {"fields": {name: value}, "reference": [table names]}
 
 
 def failure_reasons(results: list[RuleResult]) -> list[str]:
-    """All reasons of the failed rules, in order (empty = every check passed)."""
+    """All reasons of the failed rules, in order (empty = no check failed).
+    Skipped and out-of-scope rules are not failures, so later rules still run."""
     return [reason for r in results if r.outcome == "failed" for reason in r.reasons]
 
 
@@ -147,10 +161,13 @@ class Pack:
         inputs = {"fields": used, "reference": list(rule.reference)}
         if isinstance(returned, Skip):
             return RuleResult(rule.name, "skipped", (returned.reason,), inputs)
+        if isinstance(returned, OutOfScope):
+            return RuleResult(rule.name, "out_of_scope", (returned.reason,), inputs)
         if not isinstance(returned, list) or not all(isinstance(r, str) for r in returned):
             raise PackError(
-                f"pack {self.name!r}: rule {rule.name!r} must return a list of reasons "
-                f"or ctx.skip(reason), got {type(returned).__name__}"
+                f"pack {self.name!r}: rule {rule.name!r} must return a list of reasons, "
+                "ctx.skip(reason) or ctx.out_of_scope(reason), "
+                f"got {type(returned).__name__}"
             )
         outcome = "failed" if returned else "passed"
         return RuleResult(rule.name, outcome, tuple(returned), inputs)

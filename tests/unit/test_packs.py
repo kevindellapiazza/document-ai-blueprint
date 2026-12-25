@@ -136,14 +136,55 @@ def test_each_rule_gives_a_result_with_outcome_reasons_and_inputs(packs):
     ]
 
 
-@pytest.mark.parametrize(
-    "country, reason",
-    [("US", "Country code 'US' not supported"), (None, "country is missing")],
-)
-def test_vat_rate_is_skipped_for_a_missing_or_unsupported_country(packs, country, reason):
+def test_vat_rate_is_skipped_for_a_missing_country(packs):
     pack = packs.load_pack("vat_invoice_eu", PACKS_DIR)
-    rate = pack.run_rules({**VALID, "country": country})[1]
-    assert (rate.rule, rate.outcome, rate.reasons) == ("vat_rate_allowed", "skipped", (reason,))
+    rate = pack.run_rules({**VALID, "country": None})[1]
+    assert (rate.rule, rate.outcome, rate.reasons) == (
+        "vat_rate_allowed", "skipped", ("country is missing",)
+    )
+
+
+def test_vat_rate_is_out_of_scope_for_an_unsupported_country(packs):
+    """Changed on purpose: an unsupported country was skipped; it is now out of
+    scope, so the decision can tell it apart from a check that could not run."""
+    pack = packs.load_pack("vat_invoice_eu", PACKS_DIR)
+    rate = pack.run_rules({**VALID, "country": "US"})[1]
+    assert (rate.rule, rate.outcome, rate.reasons) == (
+        "vat_rate_allowed", "out_of_scope", ("Country code 'US' not supported",)
+    )
+
+
+def test_out_of_scope_is_not_a_failure_so_later_rules_still_run(packs):
+    pack = packs.load_pack("vat_invoice_eu", PACKS_DIR)
+    fields = {**VALID, "country": "AT", "supplier_vat_id": "ATU12345678",
+              "vat_rate": 0.2, "total_amount": 999.0}
+    results = pack.run_rules(fields)
+    assert [r.outcome for r in results] == ["passed", "out_of_scope", "failed"]
+    assert packs.failure_reasons(results) == list(results[2].reasons)
+
+
+@pytest.mark.parametrize("rate, outcome", [(0.081, "passed"), (0.026, "passed"),
+                                           (0.038, "passed"), (0.025, "failed"),
+                                           (0.077, "failed")])
+def test_swiss_rates_since_2024(packs, rate, outcome):
+    pack = packs.load_pack("vat_invoice_eu", PACKS_DIR)
+    result = pack.run_rules({**VALID, "country": "CH", "vat_rate": rate})[1]
+    assert result.outcome == outcome
+
+
+def test_a_rule_can_return_out_of_scope(packs, pack_copy):
+    rules_path = pack_copy / "vat_invoice_eu" / "rules.py"
+    rules_path.write_text(
+        rules_path.read_text(encoding="utf-8")
+        + "\n\nRULES['scope'] = {'check': lambda fields, ctx: ctx.out_of_scope('not ours'),"
+        " 'fields': []}\n",
+        encoding="utf-8",
+    )
+    edit_manifest(pack_copy, rules=["scope"], decision=None)
+    pack = packs.load_pack("vat_invoice_eu", pack_copy)
+    assert pack.run_rules(VALID) == [
+        packs.RuleResult("scope", "out_of_scope", ("not ours",), {"fields": {}, "reference": []})
+    ]
 
 
 def test_math_is_skipped_with_a_reason_when_a_number_is_missing(packs):

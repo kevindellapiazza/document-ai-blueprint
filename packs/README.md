@@ -78,14 +78,20 @@ RULES = {
   that its fields are in `schema.json` and that its tables are in `pack.yaml`.
 - A check receives only the fields and tables it declared, so its result shows
   exactly the data it used.
-- A check returns a list of failure reasons (an empty list means it passed), or
-  `ctx.skip("why")` when it does not apply to the document. `ctx.failures`
-  holds the reasons of the earlier checks.
+- A check returns one of:
+  - a list of failure reasons (an empty list means it passed);
+  - `ctx.skip("why")` when it cannot run on the document, for example because
+    a value is missing;
+  - `ctx.out_of_scope("why")` when the document is outside what the pack covers,
+    for example a country without reference data. The document then goes to
+    review and is never rejected, even when another check fails.
+- `ctx.failures` holds the reasons of the earlier failed checks. A skipped or
+  out-of-scope check is not a failure, so the later checks still run.
 - Write reasons for a person: say what is wrong and with which value, for
   example `Invalid VAT rate 0.19 for country IT`.
 
-Each check gives one result: the outcome (`passed`, `failed` or `skipped`), the
-reasons and the data used.
+Each check gives one result: the outcome (`passed`, `failed`, `skipped` or
+`out_of_scope`), the reasons and the data used.
 
 `rules.py` imports nothing from the engine.
 
@@ -105,11 +111,13 @@ The engine checks these cases in order. The first one that matches gives the dec
 
 1. The extraction failed (model error, or an answer that does not match the
    schema): `review`.
-2. A check in `reject_rules` failed, and every field it read has a value, a page
+2. A check returned `ctx.out_of_scope(...)`: `review`. A pack cannot judge a
+   document outside its scope, so it never rejects it.
+3. A check in `reject_rules` failed, and every field it read has a value, a page
    and a quote: `rejected`.
-3. Any other failed check, a skipped check, or a required field without a value
+4. Any other failed check, a skipped check, or a required field without a value
    or without evidence: `review`.
-4. Otherwise: `approved`.
+5. Otherwise: `approved`.
 
 Without a `decision` section, every field in `schema.json` is required and no
 check can reject. A check that does not apply to a document should return
@@ -117,6 +125,23 @@ check can reject. A check that does not apply to a document should return
 List a check in `reject_rules` only when its failure, on values the model has
 shown in the document, really means the document is wrong. A check that declares
 no fields has no evidence to look at, so in `reject_rules` its failure always rejects.
+
+### Reason codes
+
+Besides the reasons (text for a person), every record has one `reason_code` from
+a fixed list, so evaluations and the console can group documents without
+reading the text. When several apply, the first one in this list wins:
+
+| Code | Meaning |
+|---|---|
+| `extraction_failed` | The model gave no usable answer (`review`) |
+| `out_of_scope` | A check said the pack does not cover this document (`review`) |
+| `check_failed` | A check found something wrong (`rejected`, or `review` when the values lack evidence or the check is not in `reject_rules`) |
+| `rule_skipped` | A check could not run on this document (`review`) |
+| `missing_value` | A required field has no value (`review`) |
+| `missing_evidence` | A required field has a value but no page or quote (`review`) |
+
+An approved document has an empty code.
 
 ## Stored record: `summary_columns`
 

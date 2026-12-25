@@ -147,10 +147,11 @@ def expected_record(fakes, document_id="single/INV-1001", fields=VALID_IT, **col
         "batch_id": document_id.split("/")[0],
         "source_key": "raw/INV-1001.pdf",
         "pack": "vat_invoice_eu",
-        "record_version": 3,
+        "record_version": 4,
         "decision": "approved",
         "status": "PASS",
         "reason": "Passed",
+        "reason_code": "",
         "country": (fields or {}).get("country"),
         "total_amount": (fields or {}).get("total_amount"),
         "currency": (fields or {}).get("currency"),
@@ -219,10 +220,11 @@ def test_valid_invoice_passes_and_is_stored_everywhere(pipeline):
     fakes.http.request.assert_not_called()
 
 
-def test_parquet_schema_v3_is_generic_and_has_no_document_text(pipeline):
+def test_parquet_schema_is_generic_and_has_no_document_text(pipeline):
     """Changed on purpose (record v3): the invoice fields are one JSON column
     (fields) plus the pack's summary columns; source key, cost and usage are
-    added. No text from the document (ocr_text, evidence quotes) in Parquet.
+    added. Record v4 adds reason_code after reason (an additive change).
+    No text from the document (ocr_text, evidence quotes) in Parquet.
     batch_id is the folder name (Glue/Athena partition), not a column in the file."""
     fakes = pipeline.fakes
     fakes.model_text = model_answer()
@@ -238,6 +240,7 @@ def test_parquet_schema_v3_is_generic_and_has_no_document_text(pipeline):
         ("decision", "string"),
         ("status", "string"),
         ("reason", "string"),
+        ("reason_code", "string"),
         ("country", "string"),
         ("total_amount", "double"),
         ("currency", "string"),
@@ -419,49 +422,59 @@ MISSING_VAT_ID_REVIEW = (
 
 
 @pytest.mark.parametrize(
-    "overrides, decision, reason",
+    "overrides, decision, reason, reason_code",
     [
-        ({"supplier_vat_id": "IT123"}, "rejected", "Invalid VAT ID format for IT"),
-        ({"supplier_vat_id": None}, "review", MISSING_VAT_ID_REVIEW),
-        ({"supplier_vat_id": ""}, "review", MISSING_VAT_ID_REVIEW),
+        ({"supplier_vat_id": "IT123"}, "rejected", "Invalid VAT ID format for IT",
+         "check_failed"),
+        ({"supplier_vat_id": None}, "review", MISSING_VAT_ID_REVIEW, "check_failed"),
+        ({"supplier_vat_id": ""}, "review", MISSING_VAT_ID_REVIEW, "check_failed"),
         (
             {"supplier_vat_id": "US123456", "country": "US"},
             "review",
-            "vat_rate_allowed skipped: Country code 'US' not supported",
+            "vat_rate_allowed out of scope: Country code 'US' not supported",
+            "out_of_scope",
         ),
         (
             {"vat_rate": 0.19, "vat_amount": 19.0, "total_amount": 119.0},
             "rejected",
             "Invalid VAT rate 0.19 for country IT",
+            "check_failed",
         ),
         (
             {"supplier_vat_id": "IT123", "vat_rate": 0.19},
             "rejected",
             "Invalid VAT ID format for IT; Invalid VAT rate 0.19 for country IT",
+            "check_failed",
         ),
         (
             {"supplier_vat_id": "DE123456789"},
             "rejected",
             "Invalid VAT ID format for IT",
+            "check_failed",
         ),
         (
             {"country": "it"},
             "review",
-            "vat_rate_allowed skipped: Country code 'it' not supported",
+            "vat_rate_allowed out of scope: Country code 'it' not supported",
+            "out_of_scope",
         ),
         (
             {"country": None},
             "review",
             "Invalid VAT ID format for None; vat_rate_allowed skipped: country is missing; "
             "math_consistency skipped: an earlier check failed; Missing value: country",
+            "check_failed",
         ),
     ],
 )
-def test_rule_failures_give_fail_with_decision_and_reason(pipeline, overrides, decision, reason):
+def test_rule_failures_give_fail_with_decision_and_reason(
+    pipeline, overrides, decision, reason, reason_code
+):
     """Changed on purpose: every failure is still FAIL, but the record now says
     whether the document is rejected (a failed check on values with evidence)
     or needs review (a missing value, an unsupported country), with all the
-    reasons. An unsupported country was a failed check; it is now skipped."""
+    reasons and one reason code. An unsupported country was a failed check; it
+    is now out of scope."""
     fakes = pipeline.fakes
     fakes.model_text = model_answer(**overrides)
 
@@ -471,6 +484,27 @@ def test_rule_failures_give_fail_with_decision_and_reason(pipeline, overrides, d
     assert item["status"] == "FAIL"
     assert item["decision"] == decision
     assert item["reason"] == reason
+    assert item["reason_code"] == reason_code
+
+
+def test_unsupported_country_with_wrong_total_goes_to_review_not_rejected(pipeline):
+    """The pack does not cover Austria, so it cannot reject the invoice even
+    though the math check fails. The reason code is stored in DynamoDB and Parquet."""
+    fakes = pipeline.fakes
+    fakes.model_text = model_answer(
+        supplier_vat_id="ATU12345678", country="AT", vat_rate=0.2,
+        vat_amount=20.0, total_amount=125.0,
+    )
+
+    pipeline.handler(s3_event(), None)
+
+    item = stored_item(fakes)
+    assert (item["decision"], item["reason_code"]) == ("review", "out_of_scope")
+    assert item["reason"].startswith(
+        "vat_rate_allowed out of scope: Country code 'AT' not supported; Math Fail:"
+    )
+    row = fakes.parquet_tables[0].to_pylist()[0]
+    assert (row["decision"], row["reason_code"]) == ("review", "out_of_scope")
 
 
 def test_missing_values_are_null_in_fields_and_left_out_of_summary_columns(pipeline):
@@ -652,6 +686,7 @@ def _assert_ai_failure_record(fakes, model_answered=True):
             fields=None,
             status="FAIL",
             reason="AI Extraction Failed",
+            reason_code="extraction_failed",
             decision="review",
             checks="[]",
             evidence="{}",

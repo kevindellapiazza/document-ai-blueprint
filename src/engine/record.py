@@ -8,10 +8,11 @@ columns ("summary_columns" in pack.yaml) for charts and SQL queries.
 
 # 3: generic record (fields as JSON, pack summary columns), document_id with the
 #    batch, batch_id, source_key, cost_eur and usage.
-RECORD_VERSION = 3
+# 4: reason_code, one fixed code per decision (see engine.decision.REASON_CODES).
+RECORD_VERSION = 4
 
 # Columns of the record, in order, with their Arrow type. The pack's summary
-# columns are inserted after "reason". In Parquet, batch_id is the folder name
+# columns are inserted after "reason_code". In Parquet, batch_id is the folder name
 # (PARTITION_COLUMN), not a column inside the file.
 BASE_COLUMNS_BEFORE_SUMMARY = (
     ("document_id", "string"),
@@ -22,6 +23,7 @@ BASE_COLUMNS_BEFORE_SUMMARY = (
     ("decision", "string"),
     ("status", "string"),
     ("reason", "string"),
+    ("reason_code", "string"),
 )
 BASE_COLUMNS_AFTER_SUMMARY = (
     ("fields", "string"),

@@ -87,10 +87,11 @@ def record(**columns):
         "batch_id": "single",
         "source_key": "raw/INV-1001.pdf",
         "pack": "vat_invoice_eu",
-        "record_version": 3,
+        "record_version": 4,
         "decision": "approved",
         "status": "PASS",
         "reason": "Passed",
+        "reason_code": "",
         "country": "IT",
         "total_amount": 122.0,
         "currency": "EUR",
@@ -204,7 +205,7 @@ def test_unusable_model_answer_fails_the_invoice(pipeline, answer):
     assert stored_item(fakes) == as_dynamo(
         record(
             country=None, total_amount=None, currency=None, fields=None,
-            status="FAIL", reason="AI Extraction Failed",
+            status="FAIL", reason="AI Extraction Failed", reason_code="extraction_failed",
             decision="review", checks="[]", evidence="{}",
         )
     )

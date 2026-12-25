@@ -4,7 +4,9 @@ The engine runs the rules listed in pack.yaml, in that order. RULES declares,
 for each rule, the function, the fields it reads and the reference tables it
 uses; the engine checks these names when the pack loads and gives each rule
 only what it declared. A rule returns a list of failure reasons (empty = the
-check passed), or ctx.skip(reason) when it does not apply to the document.
+check passed), ctx.skip(reason) when it cannot run on the document, or
+ctx.out_of_scope(reason) when the document is outside what this pack covers
+(the document then goes to review, never to rejected).
 
 This file is loaded by the engine from the pack folder; it imports nothing
 from the engine.
@@ -37,8 +39,8 @@ def normalize(fields: dict) -> dict:
 
 def validate_vat_format(vid, country) -> bool:
     """Check the VAT ID against the national format. Countries without a known
-    format are accepted here (vat_rate_allowed skips unsupported countries, so the
-    invoice goes to review)."""
+    format are accepted here (vat_rate_allowed marks unsupported countries as out
+    of scope, so the invoice goes to review)."""
     if not vid or not country:
         return False
     pattern = VAT_PATTERNS.get(country.upper())
@@ -67,13 +69,14 @@ def vat_id_format(fields, ctx) -> list[str]:
 
 def vat_rate_allowed(fields, ctx):
     """The rate must be one of the country's rates. Skipped when the country is
-    missing or not covered by the table: out of scope is not the same as wrong."""
+    missing; out of scope when the table does not cover the country: out of
+    scope is not the same as wrong."""
     country, rate = fields.get("country"), fields.get("vat_rate")
     rates = allowed_rates(ctx.reference["allowed_vat_rates"])
     if not country:
         return ctx.skip("country is missing")
     if country not in rates:
-        return ctx.skip(f"Country code '{country}' not supported")
+        return ctx.out_of_scope(f"Country code '{country}' not supported")
     if rate not in rates[country]:
         return [f"Invalid VAT rate {rate} for country {country}"]
     return []
