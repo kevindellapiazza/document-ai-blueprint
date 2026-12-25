@@ -35,6 +35,7 @@ htmlcov/
 *.pdf
 !streamlit_app/sample_invoices/*.pdf
 !tests/assets/*.pdf
+!evals/dataset/*.pdf
 *.parquet
 
 # Misc

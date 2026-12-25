@@ -10,6 +10,9 @@ dev = [
     "PyYAML==6.0.5",
     "pydantic==2.14.4",
     "pypdf==7.4.2",
+    # Synthetic invoice dataset generator (evals/generator); never in the Lambda.
+    "fpdf2==2.9.0",
+    "pillow==13.0.0",
 ]
 
 [tool.ruff]
@@ -28,4 +31,5 @@ max-complexity = 10
 addopts = "-ra -q"
 testpaths = ["tests"]
 # The Lambda package root is src/, so the engine is imported as "engine".
-pythonpath = ["src"]
+# The repository root makes the evals package importable.
+pythonpath = ["src", "."]

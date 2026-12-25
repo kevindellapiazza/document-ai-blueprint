@@ -1,0 +1,138 @@
+%PDF-1.3
+%יכס¿
+1 0 obj
+<<
+/Count 1
+/Kids [3 0 R]
+/MediaBox [0 0 595.28 841.89]
+/Type /Pages
+>>
+endobj
+2 0 obj
+<<
+/OpenAction [3 0 R /FitH null]
+/PageLayout /OneColumn
+/Pages 1 0 R
+/Type /Catalog
+>>
+endobj
+3 0 obj
+<<
+/Contents 4 0 R
+/Parent 1 0 R
+/Resources 7 0 R
+/Type /Page
+>>
+endobj
+4 0 obj
+<<
+/Length 1769
+>>
+stream
+2 J
+0.57 w
+BT /F1 20.00 Tf ET
+BT 51.02 773.86 Td (INVOICE) Tj ET
+BT /F2 9.00 Tf ET
+BT 51.02 754.02 Td (Invoice no. INV-2026-1734   Date: 2026-11-06) Tj ET
+0.85 w
+51.02 734.17 238.11 -119.06 re S
+306.14 734.17 238.11 -119.06 re S
+BT /F1 8.00 Tf ET
+BT 59.53 717.17 Td (Supplier) Tj ET
+BT /F1 10.00 Tf ET
+BT 59.53 700.16 Td (Ejemplo Servicios S.L.) Tj ET
+BT /F2 9.00 Tf ET
+BT 59.53 685.98 Td (Avenida Ficticia 66) Tj ET
+BT 59.53 671.81 Td (83115 Sevilla) Tj ET
+BT 59.53 657.64 Td (Spain) Tj ET
+BT 59.53 640.63 Td (VAT ID: ESB67548482) Tj ET
+BT /F1 8.00 Tf ET
+BT 314.65 717.17 Td (Bill to) Tj ET
+BT /F1 10.00 Tf ET
+BT 314.65 700.16 Td (Example Ltd) Tj ET
+BT /F2 9.00 Tf ET
+BT 314.65 685.98 Td (Calle Ejemplo 69) Tj ET
+BT 314.65 671.81 Td (88923 Valencia) Tj ET
+BT 314.65 657.64 Td (Spain) Tj ET
+51.02 569.76 m 544.25 569.76 l S
+BT /F1 8.00 Tf ET
+BT 53.86 575.43 Td (Description) Tj ET
+BT 321.15 575.43 Td (Qty) Tj ET
+BT 402.47 575.43 Td (Unit price) Tj ET
+BT 511.20 575.43 Td (Amount) Tj ET
+BT /F2 9.00 Tf ET
+BT 53.86 552.76 Td (Office supplies) Tj ET
+BT 324.48 552.76 Td (11) Tj ET
+BT 411.85 552.76 Td (176.17) Tj ET
+BT 506.39 552.76 Td (1,937.87) Tj ET
+BT 53.86 534.33 Td (Annual software licence) Tj ET
+BT 329.48 534.33 Td (7) Tj ET
+BT 411.85 534.33 Td (765.05) Tj ET
+BT 506.39 534.33 Td (5,355.35) Tj ET
+51.02 525.83 m 544.25 525.83 l S
+300.47 515.91 243.78 -66.61 re S
+BT 308.98 498.90 Td (Net) Tj ET
+BT 479.22 498.90 Td (EUR 7,293.22) Tj ET
+BT 308.98 480.47 Td (VAT 21%) Tj ET
+BT 479.22 480.47 Td (EUR 1,531.58) Tj ET
+308.98 474.80 m 535.75 474.80 l S
+BT /F1 10.00 Tf ET
+BT 308.98 462.05 Td (Total) Tj ET
+BT 472.94 462.05 Td (EUR 8,824.80) Tj ET
+BT /F2 7.00 Tf ET
+BT 51.02 22.68 Td (Synthetic test document - fictional data) Tj ET
+BT 516.23 22.68 Td (Page 1/1) Tj ET
+
+endstream
+endobj
+5 0 obj
+<<
+/BaseFont /Helvetica-Bold
+/Encoding /WinAnsiEncoding
+/Subtype /Type1
+/Type /Font
+>>
+endobj
+6 0 obj
+<<
+/BaseFont /Helvetica
+/Encoding /WinAnsiEncoding
+/Subtype /Type1
+/Type /Font
+>>
+endobj
+7 0 obj
+<<
+/Font <</F1 5 0 R
+/F2 6 0 R>>
+/ProcSet [/PDF /Text /ImageB /ImageC /ImageI]
+>>
+endobj
+8 0 obj
+<<
+/CreationDate (D:20260101000000Z)
+/Creator (Document AI Blueprint synthetic invoice generator)
+>>
+endobj
+xref
+0 9
+0000000000 65535 f 
+0000000015 00000 n 
+0000000102 00000 n 
+0000000205 00000 n 
+0000000285 00000 n 
+0000002106 00000 n 
+0000002208 00000 n 
+0000002305 00000 n 
+0000002402 00000 n 
+trailer
+<<
+/Size 9
+/Root 2 0 R
+/Info 8 0 R
+/ID [<CE10A339D85BC26DB9DB26F2E0CD9D28><CE10A339D85BC26DB9DB26F2E0CD9D28>]
+>>
+startxref
+2518
+%%EOF

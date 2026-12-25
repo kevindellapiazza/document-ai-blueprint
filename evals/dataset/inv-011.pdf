@@ -1,0 +1,135 @@
+%PDF-1.3
+%יכס¿
+1 0 obj
+<<
+/Count 1
+/Kids [3 0 R]
+/MediaBox [0 0 595.28 841.89]
+/Type /Pages
+>>
+endobj
+2 0 obj
+<<
+/OpenAction [3 0 R /FitH null]
+/PageLayout /OneColumn
+/Pages 1 0 R
+/Type /Catalog
+>>
+endobj
+3 0 obj
+<<
+/Contents 4 0 R
+/Parent 1 0 R
+/Resources 7 0 R
+/Type /Page
+>>
+endobj
+4 0 obj
+<<
+/Length 1802
+>>
+stream
+2 J
+0.57 w
+BT /F1 15.00 Tf ET
+BT 51.02 768.19 Td (Muster Handel GmbH) Tj ET
+BT /F2 9.00 Tf ET
+BT 51.02 748.35 Td (Beispielweg 65) Tj ET
+BT 51.02 734.17 Td (62171 Berlin) Tj ET
+BT 51.02 720.00 Td (Germany) Tj ET
+BT 51.02 702.99 Td (VAT ID: DE10109629) Tj ET
+BT /F1 18.00 Tf ET
+BT 470.24 768.19 Td (INVOICE) Tj ET
+BT /F2 9.00 Tf ET
+BT 437.20 745.51 Td (Invoice no. INV-2026-4866) Tj ET
+BT 474.21 731.34 Td (Date: 2026-01-17) Tj ET
+BT /F1 8.00 Tf ET
+BT 51.02 666.14 Td (Bill to) Tj ET
+BT /F1 10.00 Tf ET
+BT 51.02 649.13 Td (Acquirente Prova S.r.l.) Tj ET
+BT /F2 9.00 Tf ET
+BT 51.02 634.96 Td (Beispielweg 93) Tj ET
+BT 51.02 620.79 Td (90287 Hamburg) Tj ET
+BT 51.02 606.61 Td (Germany) Tj ET
+0.85 w
+0.8824 g
+51.02 576.85 493.23 -18.43 re f
+BT /F1 8.00 Tf ET
+q 0 g BT 53.86 564.09 Td (Description) Tj ET Q
+q 0 g BT 321.15 564.09 Td (Qty) Tj ET Q
+q 0 g BT 402.47 564.09 Td (Unit price) Tj ET Q
+q 0 g BT 511.20 564.09 Td (Amount) Tj ET Q
+BT /F2 9.00 Tf ET
+q 0 g BT 53.86 541.42 Td (Office supplies) Tj ET Q
+q 0 g BT 329.48 541.42 Td (8) Tj ET Q
+q 0 g BT 411.85 541.42 Td (194.92) Tj ET Q
+q 0 g BT 506.39 541.42 Td (1,559.36) Tj ET Q
+q 0 g BT 53.86 522.99 Td (Document translation) Tj ET Q
+q 0 g BT 329.48 522.99 Td (9) Tj ET Q
+q 0 g BT 411.85 522.99 Td (216.63) Tj ET Q
+q 0 g BT 506.39 522.99 Td (1,949.67) Tj ET Q
+51.02 514.49 m 544.25 514.49 l S
+q 0 g BT 317.48 487.56 Td (Net) Tj ET Q
+q 0 g BT 484.89 487.56 Td (EUR 3,509.03) Tj ET Q
+q 0 g BT 317.48 469.13 Td (VAT 19%) Tj ET Q
+q 0 g BT 492.39 469.13 Td (EUR 666.72) Tj ET Q
+317.48 463.46 m 541.42 463.46 l S
+BT /F1 10.00 Tf ET
+q 0 g BT 317.48 450.71 Td (Total) Tj ET Q
+q 0 g BT 478.61 450.71 Td (EUR 4,175.75) Tj ET Q
+BT /F2 7.00 Tf ET
+q 0 g BT 51.02 22.68 Td (Synthetic test document - fictional data) Tj ET Q
+q 0 g BT 516.23 22.68 Td (Page 1/1) Tj ET Q
+
+endstream
+endobj
+5 0 obj
+<<
+/BaseFont /Helvetica-Bold
+/Encoding /WinAnsiEncoding
+/Subtype /Type1
+/Type /Font
+>>
+endobj
+6 0 obj
+<<
+/BaseFont /Helvetica
+/Encoding /WinAnsiEncoding
+/Subtype /Type1
+/Type /Font
+>>
+endobj
+7 0 obj
+<<
+/Font <</F1 5 0 R
+/F2 6 0 R>>
+/ProcSet [/PDF /Text /ImageB /ImageC /ImageI]
+>>
+endobj
+8 0 obj
+<<
+/CreationDate (D:20260101000000Z)
+/Creator (Document AI Blueprint synthetic invoice generator)
+>>
+endobj
+xref
+0 9
+0000000000 65535 f 
+0000000015 00000 n 
+0000000102 00000 n 
+0000000205 00000 n 
+0000000285 00000 n 
+0000002139 00000 n 
+0000002241 00000 n 
+0000002338 00000 n 
+0000002435 00000 n 
+trailer
+<<
+/Size 9
+/Root 2 0 R
+/Info 8 0 R
+/ID [<DFD79C5A29007AE04F0F64B6DA7EC6A7><DFD79C5A29007AE04F0F64B6DA7EC6A7>]
+>>
+startxref
+2551
+%%EOF

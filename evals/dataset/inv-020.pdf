@@ -1,0 +1,162 @@
+%PDF-1.3
+%יכס¿
+1 0 obj
+<<
+/Count 1
+/Kids [3 0 R]
+/MediaBox [0 0 595.28 841.89]
+/Type /Pages
+>>
+endobj
+2 0 obj
+<<
+/OpenAction [3 0 R /FitH null]
+/PageLayout /OneColumn
+/Pages 1 0 R
+/Type /Catalog
+>>
+endobj
+3 0 obj
+<<
+/Contents 4 0 R
+/Parent 1 0 R
+/Resources 7 0 R
+/Type /Page
+>>
+endobj
+4 0 obj
+<<
+/Length 2641
+>>
+stream
+2 J
+0.57 w
+BT /F1 20.00 Tf ET
+BT 51.02 773.86 Td (INVOICE) Tj ET
+BT /F2 9.00 Tf ET
+BT 51.02 754.02 Td (Invoice no. INV-2026-0489   Date: 2026-10-18) Tj ET
+0.85 w
+51.02 734.17 238.11 -119.06 re S
+306.14 734.17 238.11 -119.06 re S
+BT /F1 8.00 Tf ET
+BT 59.53 717.17 Td (Supplier) Tj ET
+BT /F1 10.00 Tf ET
+BT 59.53 700.16 Td (Ejemplo S.L.) Tj ET
+BT /F2 9.00 Tf ET
+BT 59.53 685.98 Td (Calle Ejemplo 110) Tj ET
+BT 59.53 671.81 Td (07663 Valencia) Tj ET
+BT 59.53 657.64 Td (Spain) Tj ET
+BT 59.53 640.63 Td (VAT ID: ESB43279077) Tj ET
+BT /F1 8.00 Tf ET
+BT 314.65 717.17 Td (Bill to) Tj ET
+BT /F1 10.00 Tf ET
+BT 314.65 700.16 Td (Cliente Esempio S.p.A.) Tj ET
+BT /F2 9.00 Tf ET
+BT 314.65 685.98 Td (Calle Ejemplo 38) Tj ET
+BT 314.65 671.81 Td (17413 Madrid) Tj ET
+BT 314.65 657.64 Td (Spain) Tj ET
+51.02 569.76 m 544.25 569.76 l S
+BT /F1 8.00 Tf ET
+BT 53.86 575.43 Td (Description) Tj ET
+BT 321.15 575.43 Td (Qty) Tj ET
+BT 402.47 575.43 Td (Unit price) Tj ET
+BT 511.20 575.43 Td (Amount) Tj ET
+BT /F2 9.00 Tf ET
+BT 53.86 552.76 Td (Cleaning service) Tj ET
+BT 329.48 552.76 Td (6) Tj ET
+BT 411.85 552.76 Td (509.31) Tj ET
+BT 506.39 552.76 Td (3,055.86) Tj ET
+BT 53.86 534.33 Td (Document translation) Tj ET
+BT 324.48 534.33 Td (10) Tj ET
+BT 411.85 534.33 Td (761.43) Tj ET
+BT 506.39 534.33 Td (7,614.30) Tj ET
+BT 53.86 515.91 Td (Hosting service) Tj ET
+BT 329.48 515.91 Td (3) Tj ET
+BT 416.85 515.91 Td (50.49) Tj ET
+BT 513.90 515.91 Td (151.47) Tj ET
+BT 53.86 497.48 Td (Cleaning service) Tj ET
+BT 329.48 497.48 Td (4) Tj ET
+BT 411.85 497.48 Td (210.26) Tj ET
+BT 513.90 497.48 Td (841.04) Tj ET
+BT 53.86 479.06 Td (Equipment rental) Tj ET
+BT 329.48 479.06 Td (3) Tj ET
+BT 411.85 479.06 Td (887.83) Tj ET
+BT 506.39 479.06 Td (2,663.49) Tj ET
+BT 53.86 460.63 Td (Equipment rental) Tj ET
+BT 324.48 460.63 Td (10) Tj ET
+BT 411.85 460.63 Td (326.24) Tj ET
+BT 506.39 460.63 Td (3,262.40) Tj ET
+BT 53.86 442.20 Td (Cleaning service) Tj ET
+BT 329.48 442.20 Td (1) Tj ET
+BT 416.85 442.20 Td (87.99) Tj ET
+BT 518.90 442.20 Td (87.99) Tj ET
+BT 53.86 423.78 Td (Annual software licence) Tj ET
+BT 329.48 423.78 Td (2) Tj ET
+BT 411.85 423.78 Td (942.36) Tj ET
+BT 506.39 423.78 Td (1,884.72) Tj ET
+51.02 415.28 m 544.25 415.28 l S
+300.47 405.35 243.78 -66.61 re S
+BT 308.98 388.35 Td (Net) Tj ET
+BT 474.22 388.35 Td (EUR 19,561.27) Tj ET
+BT 308.98 369.92 Td (VAT 18%) Tj ET
+BT 479.22 369.92 Td (EUR 3,521.03) Tj ET
+308.98 364.25 m 535.75 364.25 l S
+BT /F1 10.00 Tf ET
+BT 308.98 351.50 Td (Total) Tj ET
+BT 467.38 351.50 Td (EUR 23,082.30) Tj ET
+BT /F2 7.00 Tf ET
+BT 51.02 22.68 Td (Synthetic test document - fictional data) Tj ET
+BT 516.23 22.68 Td (Page 1/1) Tj ET
+
+endstream
+endobj
+5 0 obj
+<<
+/BaseFont /Helvetica-Bold
+/Encoding /WinAnsiEncoding
+/Subtype /Type1
+/Type /Font
+>>
+endobj
+6 0 obj
+<<
+/BaseFont /Helvetica
+/Encoding /WinAnsiEncoding
+/Subtype /Type1
+/Type /Font
+>>
+endobj
+7 0 obj
+<<
+/Font <</F1 5 0 R
+/F2 6 0 R>>
+/ProcSet [/PDF /Text /ImageB /ImageC /ImageI]
+>>
+endobj
+8 0 obj
+<<
+/CreationDate (D:20260101000000Z)
+/Creator (Document AI Blueprint synthetic invoice generator)
+>>
+endobj
+xref
+0 9
+0000000000 65535 f 
+0000000015 00000 n 
+0000000102 00000 n 
+0000000205 00000 n 
+0000000285 00000 n 
+0000002978 00000 n 
+0000003080 00000 n 
+0000003177 00000 n 
+0000003274 00000 n 
+trailer
+<<
+/Size 9
+/Root 2 0 R
+/Info 8 0 R
+/ID [<96E5609EEC8DEB79D5514D3E28980D16><96E5609EEC8DEB79D5514D3E28980D16>]
+>>
+startxref
+3390
+%%EOF

@@ -2,3 +2,5 @@
 * text=auto
 *.pdf binary
 *.png binary
+# Byte-compared by tests: keep LF line endings on every platform.
+evals/dataset/expected.jsonl text eol=lf

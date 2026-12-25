@@ -1,0 +1,158 @@
+%PDF-1.3
+%יכס¿
+1 0 obj
+<<
+/Count 1
+/Kids [3 0 R]
+/MediaBox [0 0 595.28 841.89]
+/Type /Pages
+>>
+endobj
+2 0 obj
+<<
+/OpenAction [3 0 R /FitH null]
+/PageLayout /OneColumn
+/Pages 1 0 R
+/Type /Catalog
+>>
+endobj
+3 0 obj
+<<
+/Contents 4 0 R
+/Parent 1 0 R
+/Resources 7 0 R
+/Type /Page
+>>
+endobj
+4 0 obj
+<<
+/Length 2513
+>>
+stream
+2 J
+0.57 w
+BT /F1 20.00 Tf ET
+BT 51.02 773.86 Td (INVOICE) Tj ET
+BT /F2 9.00 Tf ET
+BT 51.02 754.02 Td (Invoice no. INV-2026-5490   Date: 2026-02-16) Tj ET
+0.85 w
+51.02 734.17 238.11 -119.06 re S
+306.14 734.17 238.11 -119.06 re S
+BT /F1 8.00 Tf ET
+BT 59.53 717.17 Td (Supplier) Tj ET
+BT /F1 10.00 Tf ET
+BT 59.53 700.16 Td (Voorbeeld Nederland BV) Tj ET
+BT /F2 9.00 Tf ET
+BT 59.53 685.98 Td (Voorbeeldstraat 54) Tj ET
+BT 59.53 671.81 Td (4940 DT Utrecht) Tj ET
+BT 59.53 657.64 Td (Netherlands) Tj ET
+BT 59.53 640.63 Td (VAT ID: NL545957858B01) Tj ET
+BT /F1 8.00 Tf ET
+BT 314.65 717.17 Td (Bill to) Tj ET
+BT /F1 10.00 Tf ET
+BT 314.65 700.16 Td (Example Buyer Ltd) Tj ET
+BT /F2 9.00 Tf ET
+BT 314.65 685.98 Td (Voorbeeldstraat 92) Tj ET
+BT 314.65 671.81 Td (6488 JW Utrecht) Tj ET
+BT 314.65 657.64 Td (Netherlands) Tj ET
+51.02 569.76 m 544.25 569.76 l S
+BT /F1 8.00 Tf ET
+BT 53.86 575.43 Td (Description) Tj ET
+BT 321.15 575.43 Td (Qty) Tj ET
+BT 402.47 575.43 Td (Unit price) Tj ET
+BT 511.20 575.43 Td (Amount) Tj ET
+BT /F2 9.00 Tf ET
+BT 53.86 552.76 Td (Equipment maintenance) Tj ET
+BT 329.48 552.76 Td (1) Tj ET
+BT 411.85 552.76 Td (766.58) Tj ET
+BT 513.90 552.76 Td (766.58) Tj ET
+BT 53.86 534.33 Td (Equipment maintenance) Tj ET
+BT 329.48 534.33 Td (9) Tj ET
+BT 411.85 534.33 Td (776.49) Tj ET
+BT 506.39 534.33 Td (6,988.41) Tj ET
+BT 53.86 515.91 Td (Annual software licence) Tj ET
+BT 329.48 515.91 Td (7) Tj ET
+BT 411.85 515.91 Td (547.39) Tj ET
+BT 506.39 515.91 Td (3,831.73) Tj ET
+BT 53.86 497.48 Td (Cleaning service) Tj ET
+BT 329.48 497.48 Td (5) Tj ET
+BT 411.85 497.48 Td (837.47) Tj ET
+BT 506.39 497.48 Td (4,187.35) Tj ET
+BT 53.86 479.06 Td (Hosting service) Tj ET
+BT 329.48 479.06 Td (5) Tj ET
+BT 411.85 479.06 Td (484.72) Tj ET
+BT 506.39 479.06 Td (2,423.60) Tj ET
+BT 53.86 460.63 Td (Freight) Tj ET
+BT 329.48 460.63 Td (6) Tj ET
+BT 411.85 460.63 Td (451.03) Tj ET
+BT 506.39 460.63 Td (2,706.18) Tj ET
+BT 53.86 442.20 Td (Freight) Tj ET
+BT 329.48 442.20 Td (1) Tj ET
+BT 411.85 442.20 Td (226.07) Tj ET
+BT 513.90 442.20 Td (226.07) Tj ET
+51.02 433.70 m 544.25 433.70 l S
+300.47 423.78 243.78 -66.61 re S
+BT 308.98 406.77 Td (Net) Tj ET
+BT 474.22 406.77 Td (EUR 21,129.92) Tj ET
+BT 308.98 388.35 Td (VAT 21%) Tj ET
+BT 479.22 388.35 Td (EUR 4,437.28) Tj ET
+308.98 382.68 m 535.75 382.68 l S
+BT /F1 10.00 Tf ET
+BT 308.98 369.92 Td (Total) Tj ET
+BT 467.38 369.92 Td (EUR 25,567.20) Tj ET
+BT /F2 7.00 Tf ET
+BT 51.02 22.68 Td (Synthetic test document - fictional data) Tj ET
+BT 516.23 22.68 Td (Page 1/1) Tj ET
+
+endstream
+endobj
+5 0 obj
+<<
+/BaseFont /Helvetica-Bold
+/Encoding /WinAnsiEncoding
+/Subtype /Type1
+/Type /Font
+>>
+endobj
+6 0 obj
+<<
+/BaseFont /Helvetica
+/Encoding /WinAnsiEncoding
+/Subtype /Type1
+/Type /Font
+>>
+endobj
+7 0 obj
+<<
+/Font <</F1 5 0 R
+/F2 6 0 R>>
+/ProcSet [/PDF /Text /ImageB /ImageC /ImageI]
+>>
+endobj
+8 0 obj
+<<
+/CreationDate (D:20260101000000Z)
+/Creator (Document AI Blueprint synthetic invoice generator)
+>>
+endobj
+xref
+0 9
+0000000000 65535 f 
+0000000015 00000 n 
+0000000102 00000 n 
+0000000205 00000 n 
+0000000285 00000 n 
+0000002850 00000 n 
+0000002952 00000 n 
+0000003049 00000 n 
+0000003146 00000 n 
+trailer
+<<
+/Size 9
+/Root 2 0 R
+/Info 8 0 R
+/ID [<255B11E0F041B12FDABC1A95AEACF606><255B11E0F041B12FDABC1A95AEACF606>]
+>>
+startxref
+3262
+%%EOF
